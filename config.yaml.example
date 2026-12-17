@@ -1,0 +1,168 @@
+# 所有本地相对路径均以本配置文件所在目录为基准。
+mailboxes:
+  - host: imap.exmail.qq.com
+    port: 993
+    ssl: true                  # false 表示 STARTTLS；不会明文登录
+    user: "you@example.com"
+    password_env: WEX_MAIL_PASSWORD
+    folder: INBOX
+    seen_filter: ALL            # 包括人工已读邮件；状态文件负责去重
+    mark_seen: true             # 邮件所有任务完成且状态落盘后才标已读
+    since_days: 14              # 首次发现的回看窗口；0=全部。已持久化任务不受此窗口影响
+    timeout: 60
+    max_messages: 200           # 每轮最多解析尚未处理的邮件数
+    max_message_bytes: 67108864 # 64MB，兼容带大型 PDF/Excel 质检报告附件的厂商邮件
+  - host: imap.qq.com
+    user: "123456789@qq.com"
+    password_env: QQ_MAIL_AUTH_CODE
+    mark_seen: true
+
+ssh:
+  host: "127.0.0.1"
+  port: 10022                  # 如通过 frp 隧道连接云准 master01；直连内网可设为 22
+  user: "guests04"
+  known_hosts: "~/.ssh/known_hosts"  # 必须已有核对过的服务器公钥
+  key_file: "~/.ssh/id_ed25519"     # null 可使用 SSH agent / 密码
+  password_env: SSH_PASSWORD
+  timeout: 30
+
+vendors:
+  novogene:
+    enabled: true
+    # 非空时仅允许指定发件域及其子域；转发邮件配合 allow_forward_domains 核验原发件人。
+    sender_domains: []          # 例如 [novogene.com, novogene.cn]
+    allow_forward_domains: []   # 例如 [company.example.com] 允许内部转发
+    address_patterns:
+      - 'oss://[^\s<>"''，。；（）]+'
+    server:
+      ossutil: "/share/apps/biosoft/OSS/ossutil64"
+      # ossutil_config: "/share/home/guests04/.ossutilconfig-novogene"
+      download_root: "/share/home/guests04/auto_deliver/raw/novogene"
+      verify_subdir: "auto"     # auto 自动支持根目录或每个样本子目录的 MD5.txt
+      md5_file: "MD5.txt"
+      auto_rename: true         # 校验后创建 10x 标准相对软链与 rename-manifest.json
+      cleanup_failed_incoming: true
+
+  xingyuan:
+    enabled: true
+    sender_domains: []          # 例如 [astrocyte-tech.com]
+    allow_forward_domains: []   # 例如 [company.example.com]
+    address_patterns:
+      - 'obs://[^\s<>"''，。；（）]+'
+    server:
+      workdir: "/share/home/guests04/auto_deliver/raw/xingyuan"
+      obsutil: "/share/home/guests04/bin/obsutil"
+      obs_endpoint: "obs.cn-east-3.myhuaweicloud.com"
+      use_mail_credentials: true # 从星源邮件中动态提取 AK/SK，不落盘
+      verify_subdir: "auto"
+      md5_file: "MD5.txt"       # auto 模式下自动兼容 MD5.txt / md5.txt 及首行表头
+      auto_rename: true
+      cleanup_failed_incoming: true
+
+  haplox:
+    enabled: true
+    sender_domains: []          # 例如 [haplox.com]
+    allow_forward_domains: []   # 例如 [company.example.com]
+    server:
+      download_root: "/share/home/guests04/auto_deliver/raw/haplox"
+      rayfile: "/share/apps/huada/fasttrans/rayfile-c"
+      allowed_hosts:
+        - "ksefile.hpccube.com"
+      verify_subdir: "auto"
+      auto_rename: true
+      cleanup_failed_incoming: true
+
+  jiema:
+    enabled: false
+    sender_domains: []
+    allow_forward_domains: []
+    bucket_allowlist: []        # 与 novogene 同时启用时，用 bucket_allowlist 或 sender_domains 区分
+    server:
+      ossutil: "/share/apps/biosoft/OSS/ossutil64"
+      # ossutil_config: "/share/home/guests04/.ossutilconfig-jiema"
+      download_root: "/share/home/guests04/auto_deliver/raw/jiema"
+      verify_subdir: "auto"
+      md5_file: "MD5.txt"
+      auto_rename: true
+      cleanup_failed_incoming: true
+
+runtime:
+  dry_run: true                       # 默认预览；-execute 可显式执行
+  env_file: ".env"                    # 自动读取；已有环境变量优先
+  state_file: ".state/tasks.json"       # v2 状态；旧版 processed.json 不可信，不自动沿用
+  log_file: "logs/yunzhun-oss.log"
+  max_attempts: 3                      # 每个地址的累计下载次数上限
+  retry_delay: 2                      # 可重试失败之间的等待秒数
+  command_timeout: 86400              # 每次远程任务上限秒数，包含下载、MD5 和后处理
+  min_free_gb: 1024                   # 下载前目标盘（如 /share）至少保留 1TB 余量，防打爆
+  max_root_usage_gb: 2800             # 下载根（如 /share/home/guests04）使用配额红线（<3TB）
+  size_safety_factor: 1.5             # 预估体积安全系数
+  allow_redelivery_on_new_mail: true  # Q2.4：同一路径收到更新批次邮件时允许触发补发任务
+  hold_unknown_mail_samples: true     # 遇到编码规则之外的陌生样本前缀时自动暂停，不盲目下载/运行
+
+# Phase B：样本集齐、标准生信流程路由与 SGE 4道护栏限流调度（默认关闭，就绪后开启）
+analysis:
+  enabled: false
+  state_file: ".state/analysis.json"
+  summary_file: ".state/live-summary.json"
+  metadata_file: "sample_metadata.yaml"  # 本地物种/元信息覆写表（优先级最高）
+  shimo_table_file: "shimo_species.tsv"  # 云准石墨项目表导出/粘贴物种台账（自动支持 FX486/HX599/MGI1062 基础号归一化）
+  # oa_api_url: "http://127.0.0.1:8812"  # 钟慧云准工作台 OA 内部状态接口（后续联调开启）
+  # oa_token_env: "YUNZHUN_OA_TOKEN"
+  sge_bin_dir: "/opt/gridengine/bin/lx-amd64"
+  sge_queue: "all.q"
+  allowed_nodes:
+    - "node01"
+    - "node02"
+  node_work_roots:                       # 读写分离：计算节点本机实际写入的本地 NVMe SSD 路径
+    node01: "/share1/guests04/work"
+    node02: "/share1/guests04/work"
+    master01: "/share1/guests04/work"
+  node_work_check_paths:                 # master01 视角检查各节点本地 SSD 余量的 NFS 挂载路径
+    node01: "/share1/node-01/guests04"
+    node02: "/share1/node-02/guests04"
+    master01: "/share1/guests04"
+  archive_root: "/share/home/guests04/auto_deliver/results"
+  home_quota_root: "/share/home/guests04"
+  # 4 道限流护栏
+  max_concurrent_jobs: 1                 # 护栏1：最多同时运行任务数（初期保守=1，稳定后可调2）
+  max_node_load: 40.0                    # 护栏2：目标节点 load 超标则暂缓投递
+  min_node_avail_mem_gb: 160             # 护栏2：目标节点可用内存底线
+  local_cores: 8                         # 护栏3：单任务核数上限
+  local_mem_gb: 64                       # 护栏3：单任务内存上限
+  nice_level: 10                         # 护栏3：CPU 降权避让云准人工生产任务
+  min_share_free_gb: 1024                # 护栏4：/share 至少保留 1TB 余量
+  max_home_usage_gb: 2800                # 护栏4：guests04 占用红线（<3TB）
+  min_work_free_gb: 500                  # 护栏4：计算节点本地 SSD 至少保留 500GB
+  # dispatch_window: "22:00-08:00"       # 可选夜间窗口；-ignore-window 可手动跳过
+  cleanup_work_dir: true                 # 归档验收通过后自动删除 SC_RNA_COUNTER_CS 等中间大目录
+  max_attempts: 2
+  tools:
+    cellranger_9: "/share/apps/10x/cellranger-9.0.1/cellranger"
+    cellranger_7: "/share/apps/10x/cellranger-7.1.0/cellranger"
+    cellranger_atac: "/share/apps/10x/cellranger-atac-2.1.0/cellranger-atac"
+    cellranger_arc: "/share/apps/10x/cellranger-arc-2.0.2/cellranger-arc"
+    dnbc4tools: "/share/apps/biosoft/huada/dnbc4tools3.0/dnbc4tools"
+  # 默认已内置人/鼠 2020-A 与华大参考基因组，可在此覆写或追加大鼠等物种：
+  # genome_refs:
+  #   Rattus_norvegicus:
+  #     gex: "/share/database/genome/Rattus_norvegicus/..."
+
+# 交付完成自动邮件通知（默认关闭；正式启用后通过飞书企业邮箱发送质控汇总表与 web_summary.html 附件）
+notify:
+  enabled: false
+  smtp_host: "smtp.feishu.cn"
+  smtp_port: 465
+  ssl: true
+  from: "bot@example.com"
+  from_name: "云准生信交付自动化平台"
+  password_env: "FEISHU_MAIL_PASS"
+  recipients:
+    - "bioinfo-lead@company.example.com"
+    - "pm@company.example.com"
+    - "hpc-admin@company.example.com"
+    - "lab-lead@company.example.com"
+    - "analyst@company.example.com"
+  monitor_url: "https://monitor.example.com/yunzhun-oss-monitor/"
+  attach_web_summary: true
+  max_attach_mb: 25

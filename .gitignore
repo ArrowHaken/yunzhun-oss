@@ -1,0 +1,13 @@
+.env
+config.yaml
+.state/
+logs/
+yunzhun-oss
+yunzhun-oss-linux*
+coverage.out
+*.test
+.DS_Store
+__pycache__/
+*.pyc
+sample_metadata.yaml
+shimo_species.tsv

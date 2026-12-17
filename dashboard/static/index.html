@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>云准 · 单细胞生信交付全链路监控台</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">YZ</div>
+        <div>
+          <h1>云准 · 生信交付全链路监控台 <span class="ver-tag">V2</span></h1>
+          <p class="subtitle">邮箱巡检与智能过滤 ➔ 云端拉取 ➔ MD5 核验 ➔ 标准重命名 ➔ 节点 SSD 计算 ➔ 成果归档 & 飞书通知</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="viewer-pill" class="pill pill-muted">识别访问者...</span>
+        <span id="tunnel-pill" class="pill pill-muted">跳板机检测中...</span>
+        <span id="shimo-pill" class="pill pill-muted">石墨台账同步检测中...</span>
+        <span id="live-pill" class="pill pill-live"><span class="dot"></span> 5s 实时同步中</span>
+        <button id="btn-species-modal" class="btn btn-ghost" type="button">🧬 物种台账维护</button>
+        <button id="btn-refresh" class="btn btn-ghost" type="button">立即刷新</button>
+        <button id="btn-inject" class="btn btn-primary" type="button" title="将最新进度摘要发送到当前 CatsCo 会话">发送进度到会话</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Tunnel Outage / Planned Maintenance Live Banner -->
+    <section id="tunnel-alert-banner" class="panel tunnel-banner hidden"></section>
+
+    <!-- 1. Macro KPIs + 6-Stage Pipeline Stepper -->
+    <section class="panel">
+      <div class="panel-header">
+        <h2>全流程宏观总览 & 6 阶段总进度</h2>
+        <span id="server-time" class="meta-text">--</span>
+      </div>
+      <div id="kpi-strip" class="kpi-strip"></div>
+      <div id="stepper-grid" class="stepper-grid"></div>
+    </section>
+
+    <!-- 2. Fail-Closed Attention & Technical Fault Alert Banner -->
+    <section id="attention-panel" class="panel attention-panel hidden">
+      <div class="panel-header">
+        <h2>⚠️ 待处理提醒：运行故障告警 & 生信待确认项</h2>
+        <span id="attention-count" class="badge badge-warn">0 项待处理</span>
+      </div>
+      <div id="attention-list" class="stack-list"></div>
+    </section>
+
+    <!-- 3. Mail-Centric Delivery Batches (Grouped by Delivery Email -> Nested 4-Col Sample Matrix) -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>📦 交付邮件批次全链路追踪（按邮件归类展示全流程与单样本进度）</h2>
+          <p class="panel-sub">每封已接管的厂商交付邮件独立成组，展开即可查看该邮件的云端下载、MD5 校验及邮件内全部样本的生信计算与质控指标</p>
+        </div>
+        <span id="mail-batch-summary" class="badge">0 封交付邮件</span>
+      </div>
+      <div id="mail-batches-list" class="stack-list"></div>
+    </section>
+
+    <!-- 4. Inbox Mail Inspection & Filter Audit Panel -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>📬 收件箱邮件巡检与过滤审计台</h2>
+          <p class="panel-sub">完整透明记录收件箱内每封邮件的接管、自动过滤或历史基线跳过状态及具体原因</p>
+        </div>
+        <span id="mail-audit-badge" class="badge">共巡检 0 封邮件</span>
+      </div>
+      <div class="audit-toolbar">
+        <div id="mail-filter-tabs" class="filter-tabs"></div>
+        <input id="mail-search-input" class="search-input" type="search" placeholder="搜索邮件主题、发件人、过滤原因或 UID..." />
+      </div>
+      <div id="mail-audit-table-wrap" class="table-wrap audit-table-scroll"></div>
+    </section>
+
+    <!-- 5. Cluster Compute Nodes, NVMe SSD & 4 Guardrails -->
+    <section class="panel">
+      <div class="panel-header">
+        <h2>🖥️ 计算集群健康雷达、NVMe 读写分离水位 & 4 道限流护栏</h2>
+        <span id="guardrail-badge" class="badge badge-ok">4 道护栏守护中</span>
+      </div>
+      <div id="cluster-overview" class="cluster-layout"></div>
+    </section>
+
+    <!-- 6. System Logs & SGE Queue -->
+    <section class="panel">
+      <details>
+        <summary class="details-summary">展开查看全集群 SGE 实时队列 & 调度器流水日志</summary>
+        <div class="logs-split">
+          <div>
+            <h3 class="sub-heading">全集群 SGE 实时作业 (qstat)</h3>
+            <div id="qstat-table-wrap" class="table-wrap"></div>
+          </div>
+          <div>
+            <h3 class="sub-heading">调度器日志 (yunzhun-oss.log)</h3>
+            <pre id="app-logs" class="code-box">加载中...</pre>
+          </div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <!-- Modal for Full Sample SGE Log -->
+  <div id="log-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title">SGE 运行日志</h3>
+        <button id="modal-close" class="btn btn-ghost" type="button">关闭</button>
+      </div>
+      <pre id="modal-body" class="code-box modal-code">加载中...</pre>
+    </div>
+  </div>
+
+  <!-- Modal for Shimo Species Ledger Paste / Maintenance -->
+  <div id="species-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🧬 云准石墨项目表 · 物种台账粘贴同步</h3>
+        <button id="species-modal-close" class="btn btn-ghost" type="button">关闭</button>
+      </div>
+      <p class="meta-text" style="margin:0">
+        支持直接从《云珠广州项目表（新）》的 <strong>3端 / 5端 / 华大平台 / 5端-生信</strong> 页签框选复制多行直接粘贴（带表头或不带表头均可，系统自动完成 <code>AM5CFX486 ➔ FX486</code>、<code>CMGI1062 ➔ MGI1062</code> 归一化匹配），也支持简写每行一条如 <code>FX486&#9;小鼠</code>。
+      </p>
+      <textarea id="shimo-tsv-input" class="tsv-textarea" rows="10" placeholder="在此粘贴从石墨表格复制的行，例如：&#10;测序标号&#9;物种名称&#10;FX486&#9;小鼠&#10;FX487&#9;人"></textarea>
+      <div class="modal-footer">
+        <span id="ledger-status-hint" class="meta-text"></span>
+        <div class="topbar-actions">
+          <button id="btn-submit-shimo" class="btn btn-primary" type="button">导入并立即触发匹配</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
