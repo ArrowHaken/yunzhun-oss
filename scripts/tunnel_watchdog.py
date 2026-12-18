@@ -107,26 +107,75 @@ def atomic_write_json(target: Path, payload: dict):
 
 
 def probe_tunnel_and_ssh(host: str, port: int, ssh_alias: str) -> dict:
-    """Executes Layer-1 TCP/banner check + Layer-2 SSH echo check."""
+    """Executes end-to-end SSH echo check with heavy-download WAN jitter tolerance, classifying port-closed vs timeout."""
     t0 = time.monotonic()
 
-    # Layer 1: Check local reverse-tunnel TCP port & SSH greeting banner
-    banner_ok = False
+    # Fast check whether local FRP reverse-tunnel port is listening at all (without opening a second half-open SSH session when ssh succeeds)
+    last_err = ""
+    last_rc = -1
+    timed_out = False
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                [
+                    "ssh",
+                    "-n",
+                    "-o", "BatchMode=yes",
+                    "-o", "ConnectTimeout=20",
+                    "-o", "ServerAliveInterval=15",
+                    "-o", "ServerAliveCountMax=2",
+                    ssh_alias,
+                    "echo YZ_TUNNEL_OK",
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            out = proc.stdout.decode("utf-8", errors="replace").strip()
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            if proc.returncode == 0 and "YZ_TUNNEL_OK" in out:
+                return {
+                    "ok": True,
+                    "layer": "",
+                    "short": "跳板机与内网集群连接正常",
+                    "detail": f"隧道端口 {host}:{port} 及集群 SSH 握手正常（延迟 {elapsed_ms} ms）",
+                    "latency_ms": elapsed_ms,
+                }
+            last_rc = proc.returncode
+            last_err = err
+            if "Connection refused" in err:
+                return {
+                    "ok": False,
+                    "layer": "frp_port_closed",
+                    "short": "10022 反向隧道端口已断开",
+                    "detail": f"本地反向隧道端口 {host}:{port} 未在监听（Connection refused），表明云准办公室内那台 Windows 跳板机已断网、关机、休眠或 frpc 进程退出。",
+                    "latency_ms": elapsed_ms,
+                }
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        except Exception as exc:
+            return {
+                "ok": False,
+                "layer": "ssh_exec_error",
+                "short": "SSH 探测执行异常",
+                "detail": str(exc),
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            }
+        if attempt == 0:
+            time.sleep(3)
+
+    # Distinguish port closed vs jump-host freeze / severe LAN drop only after SSH failed twice
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
     try:
-        with socket.create_connection((host, port), timeout=4.0) as sock:
-            sock.settimeout(4.0)
-            try:
-                chunk = sock.recv(64)
-                banner_ok = chunk.startswith(b"SSH-")
-            except socket.timeout:
-                banner_ok = False
+        with socket.create_connection((host, port), timeout=5.0):
+            pass
     except ConnectionRefusedError:
         return {
             "ok": False,
             "layer": "frp_port_closed",
             "short": "10022 反向隧道端口已断开",
             "detail": f"本地反向隧道端口 {host}:{port} 未在监听（Connection refused），表明云准办公室内那台 Windows 跳板机已断网、关机、休眠或 frpc 进程退出。",
-            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "latency_ms": elapsed_ms,
         }
     except Exception as exc:
         return {
@@ -134,60 +183,24 @@ def probe_tunnel_and_ssh(host: str, port: int, ssh_alias: str) -> dict:
             "layer": "frp_port_error",
             "short": "10022 隧道端口连接异常",
             "detail": f"探测反向隧道端口 {host}:{port} 失败（{exc}），疑似云准 Windows 跳板机离线。",
-            "latency_ms": int((time.monotonic() - t0) * 1000),
-        }
-
-    # Layer 2: End-to-end SSH command to master01
-    try:
-        proc = subprocess.run(
-            [
-                "ssh",
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=8",
-                "-o", "ServerAliveInterval=4",
-                "-o", "ServerAliveCountMax=1",
-                ssh_alias,
-                "echo YZ_TUNNEL_OK",
-            ],
-            capture_output=True,
-            timeout=12,
-        )
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
-        out = proc.stdout.decode("utf-8", errors="replace").strip()
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        if proc.returncode == 0 and "YZ_TUNNEL_OK" in out:
-            return {
-                "ok": True,
-                "layer": "",
-                "short": "跳板机与内网集群连接正常",
-                "detail": f"隧道端口 {host}:{port} 及集群 SSH 握手正常（延迟 {elapsed_ms} ms）",
-                "latency_ms": elapsed_ms,
-            }
-        hint = "端口仍在但未收到集群 SSH 协议头，疑似 Windows 跳板机死机卡死（假活）" if not banner_ok else "隧道端口已连通，但 SSH 登录内网 master01 失败"
-        return {
-            "ok": False,
-            "layer": "ssh_handshake_failed",
-            "short": "隧道假活或内网集群不可达",
-            "detail": f"{hint}（rc={proc.returncode}, stderr={err[:180] or '无输出'}）。",
             "latency_ms": elapsed_ms,
         }
-    except subprocess.TimeoutExpired:
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+    if timed_out:
         return {
             "ok": False,
             "layer": "ssh_timeout",
             "short": "跳板机卡死无响应（SSH 超时）",
-            "detail": f"反向隧道端口 {host}:{port} 虽存在，但 12 秒内 SSH 完全无响应，极可能是云准 Windows 跳板机系统卡死或内网中断。",
+            "detail": f"反向隧道端口 {host}:{port} 虽存在，但连续两次 30 秒 SSH 握手均超时无响应，疑似云准 Windows 跳板机卡死或内网中断。",
             "latency_ms": elapsed_ms,
         }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "layer": "ssh_exec_error",
-            "short": "SSH 探测执行异常",
-            "detail": str(exc),
-            "latency_ms": int((time.monotonic() - t0) * 1000),
-        }
+    return {
+        "ok": False,
+        "layer": "ssh_handshake_failed",
+        "short": "隧道假活或内网集群不可达",
+        "detail": f"隧道端口已连通，但连续两次 SSH 登录内网 master01 失败（rc={last_rc}, stderr={last_err[:180] or '无输出'}）。",
+        "latency_ms": elapsed_ms,
+    }
 
 
 def find_active_maintenance(dt_cst: datetime.datetime) -> dict:
@@ -324,7 +337,7 @@ def main():
     ap.add_argument("--smtp-port", type=int, default=465)
     ap.add_argument("--alert-to", default=os.environ.get("ALERT_TO_EMAIL", "ops-alert@example.com"))
     ap.add_argument("--monitor-url", default=os.environ.get("MONITOR_URL", "https://monitor.example.com/yunzhun-oss-monitor/"))
-    ap.add_argument("--fail-threshold", type=int, default=2)
+    ap.add_argument("--fail-threshold", type=int, default=3)
     ap.add_argument("--remind-hours", type=float, default=6.0)
     ap.add_argument("--send-test-alert", action="store_true", help="Send a one-time test alert email to verify QQ inbox delivery")
     args = ap.parse_args()
