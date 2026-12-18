@@ -401,3 +401,90 @@ printf '%x  AM3HX600-1.fq.gz\n' > "$4/AM3HX600/MD5.txt"
 	}
 	_ = root
 }
+
+type noopCaptureRemote struct {
+	ran int
+}
+
+func (r *noopCaptureRemote) Run(_ context.Context, cmd string, _ int) (*RunResult, error) {
+	r.ran++
+	if strings.Contains(cmd, "FakePass_Token123456") {
+		return &RunResult{RC: 0, Stdout: "OUTPUT_DIR=/tmp/haplox_out\n"}, nil
+	}
+	return &RunResult{RC: 69, Stderr: "missing credentials in script"}, nil
+}
+func (r *noopCaptureRemote) ReadFile(_ context.Context, _ string) (string, error) { return "", nil }
+func (r *noopCaptureRemote) WriteFile(_ context.Context, _, _ string) error       { return nil }
+func (r *noopCaptureRemote) Close()                                               {}
+
+func TestTransientCredsAutoRehydratedAfterTunnelOutage(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Runtime.DryRun = false
+	cfg.Runtime.MaxAttempts = 2
+	cfg.Vendors["haplox"] = &VendorCfg{
+		Enabled:             true,
+		SenderDomains:       []string{"haplox.com"},
+		AllowForwardDomains: []string{"company.example.com"},
+		Server: VendorServerCfg{
+			DownloadRoot: "/share/home/guests04/raw/haplox",
+			Rayfile:      "/share/apps/huada/fasttrans/rayfile-c",
+			AllowedHosts: []string{"ksefile.hpccube.com"},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	mbCfg := MailboxCfg{Host: "imap.example.com", Port: 993, User: "lab-lead@company.example.com", Folder: "INBOX"}
+	hapMail := &Mail{
+		UID:          "2847",
+		UIDValidity:  1,
+		SenderDomain: "haplox.com",
+		Subject:      "数据交付通知-PSM-ZM202609240006-0004",
+		Date:         time.Now().UTC().Format(time.RFC3339),
+		BodyText:     "快传下载命令：rayfile-c -a ksefile.hpccube.com -P 65245 -u fakeuser -w FakePass_Token123456 -no-meta -symbolic-links follow -retry 30 -retrytimeout 30 -o download -s '/共享目录/sz-hapdeliver/demo_org_gz/261216/PSM-ZM202609240006-0004' -d 261216",
+	}
+
+	// Run 1: Jump-host tunnel is DOWN -> task saved to tasks.json without in-memory Creds, message recorded.
+	src1 := &fakeMailbox{mails: []*Mail{hapMail}}
+	err1 := runAccounts(context.Background(), cfg, []mailAccount{{cfg: mbCfg, source: src1}}, func() (Remote, error) {
+		return nil, fmt.Errorf("dial tcp 127.0.0.1:10022: connect: connection refused")
+	}, false)
+	if err1 == nil {
+		t.Fatal("expected SSH dial error during tunnel outage")
+	}
+
+	// Simulate the previously blocked state on disk ("missing transient rayfile credentials").
+	stLoaded, err := LoadState(cfg.Runtime.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range stLoaded.Tasks {
+		tk.Status = taskBlocked
+		tk.Error = "haplox task missing transient rayfile credentials; re-run with -retry-failed to re-parse email"
+	}
+	if err := stLoaded.Save(cfg.Runtime.StateFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 2: Tunnel is UP -> runAccounts automatically unblocks & re-fetches UID 2847 via PEEK to re-hydrate Creds and completes!
+	src2 := &fakeMailbox{mails: []*Mail{hapMail}}
+	rem := &noopCaptureRemote{}
+	err2 := runAccounts(context.Background(), cfg, []mailAccount{{cfg: mbCfg, source: src2}}, func() (Remote, error) {
+		return rem, nil
+	}, false)
+	if err2 != nil {
+		t.Fatalf("expected auto-rehydration to succeed without -retry-failed, got: %v", err2)
+	}
+	if rem.ran != 1 {
+		t.Fatalf("expected remote Run called once with rehydrated creds, got %d", rem.ran)
+	}
+
+	// Verify Haplox <SampleID>_R1_001.fastq.gz (without _S1_L001_) parses and renames cleanly.
+	for _, fn := range []string{"PSM-ZM202609240006-0005/AM5CFX499_R1_001.fastq.gz", "PSM-ZM202609240006-0004/OMGI1099_R2_001.fastq.gz"} {
+		pf, ok := ParseVendorFastq(fn)
+		if !ok || (pf.SampleID != "AM5CFX499" && pf.SampleID != "OMGI1099") {
+			t.Fatalf("ParseVendorFastq(%q) = %+v, ok=%v", fn, pf, ok)
+		}
+	}
+}
+

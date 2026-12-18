@@ -1338,10 +1338,11 @@ done
                     "raw_log": d.get("raw_error_log", ""),
                 })
             elif d["status"] == "blocked":
+                badge_label = "[陌生样本编号待确认]" if d.get("unknown_samples") else "[下载批次阻断待处理]"
                 items.append({
                     "kind": "held_task",
                     "task_id": d["full_id"],
-                    "title": f"⚠️ [陌生样本编号待确认] {d['source_subject'] or ('[' + d['vendor'] + '] ' + d['address'])}",
+                    "title": f"⚠️ {badge_label} {d['source_subject'] or ('[' + d['vendor'] + '] ' + d['address'])}",
                     "unknown_samples": d["unknown_samples"],
                     "reason": d["error"] or "检测到编码规则外的陌生样本号，系统已安全暂停自动下载，待云准人员确认",
                     "raw_log": d.get("raw_error_log", ""),

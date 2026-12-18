@@ -432,6 +432,28 @@ func writeAutoMultiDirMD5Script(job *strings.Builder, s VendorServerCfg, scanRoo
 	fmt.Fprintf(job, "scan_root=$(realpath -- %s)\nmanifest_name=%s\n", shellQuote(scanRoot), shellQuote(path.Base(s.MD5File)))
 	job.WriteString(`find "$scan_root" -type f -iname "$manifest_name" | sort > "$meta/manifests.list"
 if test ! -s "$meta/manifests.list"; then
+  # Haplox deliveries store per-file checksums under <batch>/MD5/<file>.fastq.gz.md5; synthesize <batch>/MD5.txt before verification.
+  find "$scan_root" -type f -iname "*.md5" | sort > "$meta/perfile-md5.list"
+  if test -s "$meta/perfile-md5.list"; then
+    while IFS= read -r pf; do
+      if test -L "$pf" || test ! -s "$pf"; then
+        echo "invalid or symlink per-file md5: $pf" >&2
+        exit 65
+      fi
+      pf_dir=$(dirname -- "$pf")
+      pf_base=$(basename -- "$pf_dir")
+      case "$pf_base" in
+        MD5|md5) target_dir=$(dirname -- "$pf_dir") ;;
+        *)       target_dir="$pf_dir" ;;
+      esac
+      actual_tdir=$(realpath -- "$target_dir")
+      case "$actual_tdir/" in "$scan_root/"*|"$scan_root/") ;; *) echo 'per-file md5 target outside delivery root' >&2; exit 65 ;; esac
+      tr -d '\r' < "$pf" | awk '/^[[:space:]]*$/ {next} {print}' >> "$actual_tdir/$manifest_name"
+    done < "$meta/perfile-md5.list"
+    find "$scan_root" -type f -iname "$manifest_name" | sort > "$meta/manifests.list"
+  fi
+fi
+if test ! -s "$meta/manifests.list"; then
   echo 'no checksum manifest discovered under delivery directory' >&2
   exit 66
 fi

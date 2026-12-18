@@ -258,6 +258,21 @@ func runAccounts(ctx context.Context, cfg *Config, accounts []mailAccount, conne
 	return runAccountsWithOptions(ctx, cfg, accounts, connect, retryFailed, false, false, nil)
 }
 
+func taskNeedsTransientMailCreds(cfg *Config, t *Task) bool {
+	if t == nil || t.ManualIgnored || t.Status == taskDone || t.Creds != nil {
+		return false
+	}
+	if t.Vendor == "haplox" {
+		return true
+	}
+	if cfg != nil {
+		if v := cfg.Vendors[t.Vendor]; v != nil && v.Server.UseMailCredentials {
+			return true
+		}
+	}
+	return false
+}
+
 func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAccount, connect func() (Remote, error), retryFailed, ignoreWindow, retryAnalysis bool, onlyUIDs map[string]bool) error {
 	if !cfg.Runtime.DryRun {
 		unlock, err := acquireLock(cfg.Runtime.StateFile + ".lock")
@@ -283,7 +298,7 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 	}
 	if retryFailed {
 		for _, t := range state.Tasks {
-			if t.Status == taskFailed || t.Status == taskBlocked {
+			if !t.ManualIgnored && (t.Status == taskFailed || t.Status == taskBlocked) {
 				t.Status = taskPending
 				t.Attempts = 0
 				t.Error = ""
@@ -299,6 +314,22 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 			return err
 		}
 	}
+	// Auto-unblock tasks that previously parked due to unpersisted in-memory mail credentials
+	// (e.g., email arrived while SSH jump-host tunnel was offline) so this scan re-hydrates them via PEEK.
+	recoveredCreds := false
+	for _, t := range state.Tasks {
+		if !t.ManualIgnored && t.Status == taskBlocked && strings.Contains(t.Error, "missing transient ") {
+			t.Status = taskPending
+			t.Attempts = 0
+			t.Error = ""
+			recoveredCreds = true
+		}
+	}
+	if recoveredCreds {
+		if err = save(); err != nil {
+			return err
+		}
+	}
 	var errs []error
 	var ackAccounts []mailAccount
 	for _, account := range accounts {
@@ -309,7 +340,16 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 			if len(onlyUIDs) > 0 && !onlyUIDs[uid] {
 				return true
 			}
-			return state.Messages[messageKey(mailboxScope(account.cfg, valid), uid)] != nil
+			msg := state.Messages[messageKey(mailboxScope(account.cfg, valid), uid)]
+			if msg == nil {
+				return false
+			}
+			for _, tid := range msg.Tasks {
+				if taskNeedsTransientMailCreds(cfg, state.Tasks[tid]) {
+					return false
+				}
+			}
+			return true
 		}
 		mails, fetchErr := account.source.Fetch(skip)
 		if fetchErr != nil {

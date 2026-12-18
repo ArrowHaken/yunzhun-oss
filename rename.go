@@ -49,12 +49,12 @@ type RenameManifest struct {
 var (
 	// Standard Illumina / Xingyuan: AM5CFX486_S99_L999_R1_001.fastq.gz
 	illuminaFastqRe = regexp.MustCompile(`^(.+?)_S(\d+)_L(\d{1,3})_(R[12]|I[12])_001\.(?:fastq|fq)\.gz$`)
-	// Multi-lane with explicit _L<n>_<1|2|R1|R2>: AM3HX599_L1_1.fq.gz or AM3HX599-1-ATGC_L2_2.fq.gz
-	laneFastqRe = regexp.MustCompile(`^(.+?)(?:-[ATGC]+)?_L(\d{1,3})_(R?[12]|I[12])\.(?:fastq|fq)\.gz$`)
-	// Simple Novogene / Haplox / Huada single-lane: AM3HX599-1.fq.gz, AM3HX599_1.fq.gz, CMGI1062_R2.fastq.gz
-	simpleFastqRe = regexp.MustCompile(`^(.+?)[_-](R?[12]|I[12])\.(?:fastq|fq)\.gz$`)
+	// Multi-lane with explicit _L<n>_<1|2|R1|R2>[_001]: AM3HX599_L1_1.fq.gz or AM5CFX499_L001_R1_001.fastq.gz
+	laneFastqRe = regexp.MustCompile(`^(.+?)(?:-[ATGC]+)?(?:_S\d+)?_L(\d{1,3})_(R?[12]|I[12])(?:_\d{3})?\.(?:fastq|fq)\.gz$`)
+	// Simple Novogene / Haplox / Huada single-lane: AM3HX599-1.fq.gz, AM5CFX499_R1_001.fastq.gz, OMGI1099_R2_001.fastq.gz
+	simpleFastqRe = regexp.MustCompile(`^(.+?)[_-](R?[12]|I[12])(?:_\d{3})?\.(?:fastq|fq)\.gz$`)
 	// Embedded Yunzhun sample ID inside a broader filename stem
-	embeddedSampleRe = regexp.MustCompile(`(?:^|[_\-])((?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}|MA\d{1,6}[AG])(?:$|[_\-])`)
+	embeddedSampleRe = regexp.MustCompile(`(?i)(?:^|[_\-])((?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}|MA\d{1,6}[AG]|20\d{6}-F\d{1,3})(?:$|[_\-])`)
 )
 
 func isFastqFilename(name string) bool {
