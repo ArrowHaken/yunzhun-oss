@@ -97,6 +97,9 @@ func NewSSH(ctx context.Context, cfg SSHCfg, password string) (*SSH, error) {
 	return &SSH{client: ssh.NewClient(c, ch, req), agentConn: agentConn}, nil
 }
 func (s *SSH) Close() {
+	if s == nil {
+		return
+	}
 	if s.client != nil {
 		_ = s.client.Close()
 	}

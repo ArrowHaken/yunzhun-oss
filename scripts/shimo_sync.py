@@ -133,17 +133,23 @@ def infer_expected_roles_from_kit(kit: str) -> str:
     k = (kit or "").strip()
     if not k:
         return ""
-    if re.search(r"(?i)(\+TB\b|\+BT\b|\+T\+B\b|\+B\+T\b)", k):
-        return "bcr,gex,tcr"
-    has_t = bool(re.search(r"(?i)(\+T(?:CR)?(?:\b|\+)|(?:\b|[+/])TCR\b)", k))
-    has_b = bool(re.search(r"(?i)(\+B(?:CR)?(?:\b|\+)|(?:\b|[+/])BCR\b)", k))
-    if has_t and has_b:
-        return "bcr,gex,tcr"
-    if has_t:
-        return "gex,tcr"
+    has_tb = bool(re.search(r"(?i)(\+TB\b|\+BT\b|\+T\+B\b|\+B\+T\b)", k))
+    has_t = has_tb or bool(re.search(r"(?i)(\+T(?:CR)?(?:\b|\+)|(?:\b|[+/])TCR\b)", k))
+    has_b = has_tb or bool(re.search(r"(?i)(\+B(?:CR)?(?:\b|\+)|(?:\b|[+/])BCR\b)", k))
+    has_p = bool(re.search(r"(?i)(蛋白|标签|hashtag|protein|cite)", k))
+    has_c = bool(re.search(r"(?i)(crispr)", k))
+    if not (has_t or has_b or has_p or has_c):
+        return ""
+    roles = ["gex"]
     if has_b:
-        return "bcr,gex"
-    return ""
+        roles.append("bcr")
+    if has_c:
+        roles.append("crispr")
+    if has_p:
+        roles.append("protein")
+    if has_t:
+        roles.append("tcr")
+    return ",".join(sorted(roles))
 
 
 def derive_shimo_lookup_candidates(raw_id: str) -> list:

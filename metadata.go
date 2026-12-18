@@ -834,34 +834,43 @@ func parseExpectedRolesList(raw string) []string {
 }
 
 var (
-	shimoKitTBRe  = regexp.MustCompile(`(?i)(\+TB\b|\+BT\b|\+T\+B\b|\+B\+T\b)`)
-	shimoKitTCRRe = regexp.MustCompile(`(?i)(\+T(?:CR)?(?:\b|\+)|(?:\b|[+/])TCR\b)`)
-	shimoKitBCRRe = regexp.MustCompile(`(?i)(\+B(?:CR)?(?:\b|\+)|(?:\b|[+/])BCR\b)`)
+	shimoKitTBRe      = regexp.MustCompile(`(?i)(\+TB\b|\+BT\b|\+T\+B\b|\+B\+T\b)`)
+	shimoKitTCRRe     = regexp.MustCompile(`(?i)(\+T(?:CR)?(?:\b|\+)|(?:\b|[+/])TCR\b)`)
+	shimoKitBCRRe     = regexp.MustCompile(`(?i)(\+B(?:CR)?(?:\b|\+)|(?:\b|[+/])BCR\b)`)
+	shimoKitProteinRe = regexp.MustCompile(`(?i)(蛋白|标签|hashtag|protein|cite)`)
+	shimoKitCRISPRRe  = regexp.MustCompile(`(?i)(crispr)`)
 )
 
 // inferExpectedRolesFromShimoKitType derives multi-library roles from Shimo 5' kit notations
-// such as "GEM-X+TB", "GEM-X+T", "GEM-X+B", "5'+TCR+BCR", ensuring early-arriving GEX waits
-// when paired VDJ libraries come off the sequencer in a later batch.
+// such as "GEM-X+TB", "GEM-X+T", "GEM-X 5'+B+蛋白", "GEMX 5'+标签", ensuring early-arriving GEX
+// waits when paired VDJ / protein / hashtag libraries come off the sequencer in a later batch.
 func inferExpectedRolesFromShimoKitType(kit string) []string {
 	k := strings.TrimSpace(kit)
 	if k == "" {
 		return nil
 	}
-	if shimoKitTBRe.MatchString(k) {
-		return []string{"bcr", "gex", "tcr"}
-	}
-	hasT := shimoKitTCRRe.MatchString(k)
-	hasB := shimoKitBCRRe.MatchString(k)
-	switch {
-	case hasT && hasB:
-		return []string{"bcr", "gex", "tcr"}
-	case hasT:
-		return []string{"gex", "tcr"}
-	case hasB:
-		return []string{"bcr", "gex"}
-	default:
+	hasT := shimoKitTBRe.MatchString(k) || shimoKitTCRRe.MatchString(k)
+	hasB := shimoKitTBRe.MatchString(k) || shimoKitBCRRe.MatchString(k)
+	hasP := shimoKitProteinRe.MatchString(k)
+	hasC := shimoKitCRISPRRe.MatchString(k)
+	if !hasT && !hasB && !hasP && !hasC {
 		return nil
 	}
+	roles := []string{"gex"}
+	if hasB {
+		roles = append(roles, "bcr")
+	}
+	if hasC {
+		roles = append(roles, "crispr")
+	}
+	if hasP {
+		roles = append(roles, "protein")
+	}
+	if hasT {
+		roles = append(roles, "tcr")
+	}
+	sort.Strings(roles)
+	return roles
 }
 
 func mergeUniqueSortedRoles(a, b []string) []string {

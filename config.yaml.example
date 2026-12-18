@@ -125,7 +125,8 @@ analysis:
   archive_root: "/share/home/guests04/auto_deliver/results"
   home_quota_root: "/share/home/guests04"
   # 4 道限流护栏
-  max_concurrent_jobs: 1                 # 护栏1：最多同时运行任务数（初期保守=1，稳定后可调2）
+  max_concurrent_jobs: 4                 # 护栏1：全局最多同时运行任务数（推荐 4 = node01×2 + node02×2）
+  max_per_node_jobs: 2                   # 护栏1b：单个计算节点最多同时运行本系统任务数（跨节点均摊防扎堆）
   max_node_load: 40.0                    # 护栏2：目标节点 load 超标则暂缓投递
   min_node_avail_mem_gb: 160             # 护栏2：目标节点可用内存底线
   local_cores: 8                         # 护栏3：单任务核数上限

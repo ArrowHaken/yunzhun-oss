@@ -1235,5 +1235,56 @@ func TestFlexMultiplexSanitizationShimoDetailAndPlan(t *testing.T) {
 	}
 }
 
+func TestPerNodeConcurrencySpreadingAndProteinRoles(t *testing.T) {
+	// 1. Nil *SSH.Close() must not panic when SSH dial fails while tunnel is down.
+	var nilSSH *SSH
+	nilSSH.Close()
+
+	// 2. Shimo 5' kit notations with "+蛋白" and "+标签" must include "protein" in ExpectedRoles.
+	if got := strings.Join(inferExpectedRolesFromShimoKitType("GEM-X 5'+B+蛋白"), ","); got != "bcr,gex,protein" {
+		t.Fatalf("GEM-X 5'+B+蛋白 expected bcr,gex,protein, got %q", got)
+	}
+	if got := strings.Join(inferExpectedRolesFromShimoKitType("GEMX 5'+标签"), ","); got != "gex,protein" {
+		t.Fatalf("GEMX 5'+标签 expected gex,protein, got %q", got)
+	}
+
+	// 3. With MaxConcurrentJobs=4 and MaxPerNodeJobs=2, 4 consecutive submissions in one tick spread 2+2 across node01 and node02.
+	cfg := &AnalysisCfg{
+		AllowedNodes:      []string{"node01", "node02"},
+		MaxConcurrentJobs: 4,
+		MaxPerNodeJobs:    2,
+		MaxNodeLoad:       45.0,
+		MinNodeAvailMemGB: 160,
+		LocalCores:        12,
+		LocalMemGB:        96,
+		MinWorkFreeGB:     500,
+	}
+	snap := &ClusterSnapshot{
+		ActiveUserJobs:       0,
+		ActiveUserJobsByNode: map[string]int{},
+		WorkFreeGB:           map[string]int64{"node01": 2000, "node02": 1700},
+		Nodes: map[string]*NodeHealth{
+			"node01": {Hostname: "node01", Load: 0.03, LoadValid: true, MemAvailGB: 820},
+			"node02": {Hostname: "node02", Load: 0.14, LoadValid: true, MemAvailGB: 810},
+		},
+	}
+	var picked []string
+	for i := 0; i < 5; i++ {
+		node, reason := EvaluateGuardrails(cfg, snap, time.Now(), true)
+		if node == "" {
+			if i != 4 || !strings.Contains(reason, "max_concurrent_jobs=4") {
+				t.Fatalf("step %d unexpected block: %s", i, reason)
+			}
+			break
+		}
+		picked = append(picked, node)
+		reserveSubmittedNodeCapacity(snap, node, cfg.LocalCores, cfg.LocalMemGB)
+	}
+	if len(picked) != 4 || snap.ActiveUserJobsByNode["node01"] != 2 || snap.ActiveUserJobsByNode["node02"] != 2 {
+		t.Fatalf("expected 2+2 even spread across node01 and node02, got picked=%v byNode=%v", picked, snap.ActiveUserJobsByNode)
+	}
+}
+
+
 
 

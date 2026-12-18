@@ -38,6 +38,7 @@ type AnalysisCfg struct {
 	ScriptRoot         string                `yaml:"script_root,omitempty"`
 	HomeQuotaRoot      string                `yaml:"home_quota_root,omitempty"`
 	MaxConcurrentJobs  int                   `yaml:"max_concurrent_jobs"`
+	MaxPerNodeJobs     int                   `yaml:"max_per_node_jobs,omitempty"`
 	MaxNodeLoad        float64               `yaml:"max_node_load"`
 	MinNodeAvailMemGB  int                   `yaml:"min_node_avail_mem_gb"`
 	LocalCores         int                   `yaml:"local_cores"`
@@ -139,6 +140,9 @@ func (a *AnalysisCfg) Validate(sshUser string) error {
 	if a.MaxConcurrentJobs < 1 || a.MaxConcurrentJobs > 16 {
 		return errors.New("analysis.max_concurrent_jobs must be between 1 and 16")
 	}
+	if a.MaxPerNodeJobs < 0 || a.MaxPerNodeJobs > 16 {
+		return errors.New("analysis.max_per_node_jobs must be between 0 and 16")
+	}
 	if a.LocalCores < 1 || a.LocalCores > 64 || a.LocalMemGB < 4 || a.LocalMemGB > 1024 {
 		return errors.New("analysis.local_cores or local_mem_gb out of safe bounds")
 	}
@@ -188,9 +192,10 @@ type SGEJobInfo struct {
 
 // ClusterSnapshot captures the live cluster measurements evaluated by the 4 guardrails.
 type ClusterSnapshot struct {
-	CapturedAt      time.Time              `json:"captured_at"`
-	ActiveUserJobs  int                    `json:"active_user_jobs"`
-	TotalQueueJobs  int                    `json:"total_queue_jobs"`
+	CapturedAt           time.Time              `json:"captured_at"`
+	ActiveUserJobs       int                    `json:"active_user_jobs"`
+	ActiveUserJobsByNode map[string]int         `json:"active_user_jobs_by_node,omitempty"`
+	TotalQueueJobs       int                    `json:"total_queue_jobs"`
 	ShareFreeGB     int64                  `json:"share_free_gb"`
 	HomeUsageGB     int64                  `json:"home_usage_gb"`
 	WorkFreeGB      map[string]int64       `json:"work_free_gb,omitempty"`
@@ -441,6 +446,10 @@ func EvaluateGuardrails(cfg *AnalysisCfg, snap *ClusterSnapshot, now time.Time, 
 			rejections = append(rejections, fmt.Sprintf("%s(load unavailable)", node))
 			continue
 		}
+		if cfg.MaxPerNodeJobs > 0 && snap.ActiveUserJobsByNode[node] >= cfg.MaxPerNodeJobs {
+			rejections = append(rejections, fmt.Sprintf("%s(user_jobs=%d>=%d)", node, snap.ActiveUserJobsByNode[node], cfg.MaxPerNodeJobs))
+			continue
+		}
 		if nh.Load > cfg.MaxNodeLoad {
 			rejections = append(rejections, fmt.Sprintf("%s(load=%.2f>%.2f)", node, nh.Load, cfg.MaxNodeLoad))
 			continue
@@ -521,14 +530,25 @@ func CollectClusterSnapshot(ctx context.Context, remote Remote, cfg *AnalysisCfg
 		}
 	}
 
+	byNode := map[string]int{}
+	for _, j := range userJobs {
+		if idx := strings.LastIndex(j.Queue, "@"); idx >= 0 && idx+1 < len(j.Queue) {
+			host := strings.TrimSpace(j.Queue[idx+1:])
+			if host != "" {
+				byNode[host]++
+			}
+		}
+	}
+
 	snap := &ClusterSnapshot{
-		CapturedAt:     time.Now().UTC(),
-		ActiveUserJobs: len(userJobs),
-		TotalQueueJobs: len(allJobs),
-		ShareFreeGB:    shareFree,
-		HomeUsageGB:    homeUsage,
-		WorkFreeGB:     workFree,
-		Nodes:          nodes,
+		CapturedAt:           time.Now().UTC(),
+		ActiveUserJobs:       len(userJobs),
+		ActiveUserJobsByNode: byNode,
+		TotalQueueJobs:       len(allJobs),
+		ShareFreeGB:          shareFree,
+		HomeUsageGB:          homeUsage,
+		WorkFreeGB:           workFree,
+		Nodes:                nodes,
 	}
 	return snap, userJobs, nil
 }
@@ -709,6 +729,21 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 			return saveAll(nil)
 		}
 		reconcileActiveJobs(ctx, remote, acfg, aState, userJobs)
+		if snap.ActiveUserJobsByNode == nil {
+			snap.ActiveUserJobsByNode = map[string]int{}
+		}
+		// Account for recently submitted qw jobs not yet showing all.q@<node> in qstat.
+		for _, j := range userJobs {
+			if strings.Contains(j.Queue, "@") {
+				continue
+			}
+			for _, g := range aState.Groups {
+				if g.SGEJobID == j.JobID && g.TargetNode != "" && (g.Status == analysisSubmitted || g.Status == analysisRunning) {
+					snap.ActiveUserJobsByNode[g.TargetNode]++
+					break
+				}
+			}
+		}
 	}
 
 	// 4. Evaluate 4 guardrails and dispatch ready sample groups in deterministic order.
@@ -768,7 +803,7 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 		if opts.DryRun {
 			log.Printf("PHASE-B DRY-RUN would submit group=%s display=%s pipeline=%s node=%s cores=%d mem=%dG work=%s archive=%s",
 				g.GroupKey, g.DisplayID, plan.Pipeline, plan.TargetNode, plan.LocalCores, plan.LocalMemGB, plan.WorkDir, plan.ArchiveDir)
-			snap.ActiveUserJobs++
+			reserveSubmittedNodeCapacity(snap, targetNode, plan.LocalCores, plan.LocalMemGB)
 			continue
 		}
 
@@ -809,7 +844,7 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 		g.BlockedReason = ""
 		g.SubmittedAt = time.Now().UTC()
 		g.UpdatedAt = g.SubmittedAt
-		snap.ActiveUserJobs++
+		reserveSubmittedNodeCapacity(snap, targetNode, plan.LocalCores, plan.LocalMemGB)
 		log.Printf("PHASE-B submitted group=%s display=%s job_id=%s pipeline=%s node=%s cores=%d mem=%dG",
 			g.GroupKey, g.DisplayID, jobID, plan.Pipeline, plan.TargetNode, plan.LocalCores, plan.LocalMemGB)
 	}
@@ -819,6 +854,30 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 		errs = append(errs, saveErr)
 	}
 	return summary, errors.Join(errs...)
+}
+
+func reserveSubmittedNodeCapacity(snap *ClusterSnapshot, node string, cores, memGB int) {
+	if snap == nil {
+		return
+	}
+	snap.ActiveUserJobs++
+	if snap.ActiveUserJobsByNode == nil {
+		snap.ActiveUserJobsByNode = map[string]int{}
+	}
+	if node != "" {
+		snap.ActiveUserJobsByNode[node]++
+		if nh := snap.Nodes[node]; nh != nil {
+			nh.Load += float64(cores)
+			if nh.MemAvailGB >= float64(memGB) {
+				nh.MemAvailGB -= float64(memGB)
+			} else {
+				nh.MemAvailGB = 0
+			}
+		}
+		if snap.WorkFreeGB != nil && snap.WorkFreeGB[node] > 250 {
+			snap.WorkFreeGB[node] -= 250
+		}
+	}
 }
 
 func collectManifestPaths(dlState *State, extra []string) []string {
