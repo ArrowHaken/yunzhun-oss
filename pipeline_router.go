@@ -496,10 +496,12 @@ func BuildPipelinePlan(group *SampleGroupRecord, cfg *AnalysisCfg, targetNode, r
 			"--outdir", plan.WorkDir,
 			"--threads", fmt.Sprintf("%d", cores),
 		}
-		plan.OutputSubdir = "output"
+		plan.OutputSubdir = "outs"
 		plan.RequiredOutputs = []string{
-			"output",
+			"outs/filter_matrix",
+			path.Join("outs", cleanSampleOutID+"_scRNA_report.html"),
 		}
+		plan.MetricsCSVRelPath = "outs/metrics_summary.xls"
 
 	default:
 		return nil, fmt.Errorf("unsupported pipeline %q", pipeline)
@@ -633,8 +635,9 @@ if status == "done" and metrics_rel:
     mpath = os.path.join(archive_dir, metrics_rel)
     if os.path.isfile(mpath):
         try:
+            delim = "\t" if mpath.lower().endswith((".xls", ".tsv")) else ","
             with open(mpath, "r", encoding="utf-8-sig", newline="") as f:
-                rows = list(csv.reader(f))
+                rows = list(csv.reader(f, delimiter=delim))
             if len(rows) >= 2:
                 headers = [h.strip() for h in rows[0]]
                 if "Metric Name" in headers and "Metric Value" in headers:
@@ -656,16 +659,27 @@ if status == "done" and metrics_rel:
                     for k, v in zip(headers, rows[1]):
                         if k:
                             metrics[k] = v.strip()
+                    for alias, canon in [
+                        ("Estimated number of cell", "Estimated Number of Cells"),
+                        ("Mean reads per cell", "Mean Reads per Cell"),
+                        ("Median genes per cell", "Median Genes per Cell"),
+                        ("cDNA Valid barcodes", "Valid Barcodes"),
+                        ("Sequencing saturation", "Sequencing Saturation"),
+                        ("Reads mapped confidently to transcriptome", "Reads Mapped Confidently to Transcriptome"),
+                    ]:
+                        if alias in metrics and canon not in metrics and metrics[alias]:
+                            metrics[canon] = metrics[alias]
         except Exception:
             pass
 deliverables = {}
 if status == "done":
     per_sample = os.path.join("outs", "per_sample_outs", out_id) if out_id else ""
+    huada_report = os.path.join("outs", f"{out_id}_scRNA_report.html") if out_id else ""
     candidates = [
         ("outs_dir", [os.environ["OUTPUT_SUBDIR"]]),
-        ("web_summary", ["outs/web_summary.html"] + ([os.path.join(per_sample, "web_summary.html")] if per_sample else [])),
-        ("filtered_matrix", ["outs/filtered_feature_bc_matrix"] + ([os.path.join(per_sample, "count/sample_filtered_feature_bc_matrix")] if per_sample else [])),
-        ("bam", ["outs/possorted_genome_bam.bam"] + ([os.path.join(per_sample, "count/sample_alignments.bam")] if per_sample else [])),
+        ("web_summary", ["outs/web_summary.html"] + ([huada_report] if huada_report else []) + ([os.path.join(per_sample, "web_summary.html")] if per_sample else [])),
+        ("filtered_matrix", ["outs/filtered_feature_bc_matrix", "outs/filter_matrix"] + ([os.path.join(per_sample, "count/sample_filtered_feature_bc_matrix")] if per_sample else [])),
+        ("bam", ["outs/possorted_genome_bam.bam", "outs/anno_decon_sorted.bam"] + ([os.path.join(per_sample, "count/sample_alignments.bam")] if per_sample else [])),
         ("metrics_csv", [metrics_rel] if metrics_rel else []),
     ]
     for name, rels in candidates:

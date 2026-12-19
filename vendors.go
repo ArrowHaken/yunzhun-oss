@@ -471,7 +471,7 @@ while IFS= read -r mpath; do
   case "$actual_mdir/" in "$scan_root/"*) ;; *) echo 'manifest outside delivery root' >&2; exit 65 ;; esac
   manifest_idx=$((manifest_idx + 1))
   clean_m="$meta/clean-md5-$manifest_idx.txt"
-  tr -d '\r' < "$mpath" | awk 'NR==1 && tolower($0) ~ /^md5(value|sum)?[[:space:]]+(file(name)?|path)$/ {next} /^[[:space:]]*$/ {next} {print}' > "$clean_m"
+  tr -d '\r' < "$mpath" | awk 'NR==1 && tolower($0) ~ /^(md5(value|sum)?[[:space:]]+(file(name)?|path)|(file(name)?|path)[[:space:]]+md5(value|sum)?)$/ {next} /^[[:space:]]*$/ {next} {print}' > "$clean_m"
   if ! LC_ALL=C awk '
 length($0)<35 || substr($0,1,32) !~ /^[[:xdigit:]]+$/ || substr($0,33,1)!=" " || (substr($0,34,1)!=" " && substr($0,34,1)!="*") {bad=1}
 {p=substr($0,35); if(p=="" || p ~ /^\// || p ~ /(^|\/)\.\.(\/|$)/ || p ~ /[[:cntrl:]\\]/ || seen[p]++) bad=1; count++}

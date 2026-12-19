@@ -1285,6 +1285,103 @@ func TestPerNodeConcurrencySpreadingAndProteinRoles(t *testing.T) {
 	}
 }
 
+func TestSelfGeneratedNotificationAndHuadaOutsDeliverables(t *testing.T) {
+	// 1. Self-generated completion notification mail quoting obs:// URI must be filtered out, not ingested as a redelivery.
+	c := testConfig(t)
+	c.Runtime.AllowRedeliveryOnNewMail = true
+	c.Notify = &NotifyCfg{
+		Enabled:       true,
+		From:          "notify-bot@example.com",
+		SubjectPrefix: "【生信自动交付完成】",
+	}
+	st := &State{
+		Version:  1,
+		Scope:    executionScope(c),
+		Messages: map[string]*MessageState{},
+		Tasks:    map[string]*Task{},
+	}
+	echoMail := &Mail{
+		UID:          "2862",
+		UIDValidity:  1,
+		Subject:      "【生信自动交付完成】 星源生物 (华为云 OBS) - SAMPLE-F1、SAMPLE-F2（共 2 例样本）",
+		SenderAddr:   "notify-bot@example.com",
+		SenderDomain: "example.com",
+		BodyText:     "数据源地址：obs://vendor-bucket/BATCH-001",
+	}
+	if err := recordDelivery(c, c.Mailbox, st, echoMail); err != nil {
+		t.Fatalf("recordDelivery on self notification failed: %v", err)
+	}
+	if len(st.Tasks) != 0 {
+		t.Fatalf("expected 0 tasks created from self-echo completion mail, got %d", len(st.Tasks))
+	}
+	msgRec := st.Messages[messageKey(mailboxScope(c.Mailbox, 1), "2862")]
+	if msgRec == nil || !msgRec.Ignored || msgRec.Decision != "filtered" || !strings.Contains(msgRec.FilterReason, "系统自身发送") {
+		t.Fatalf("expected self-echo mail marked filtered, got %+v", msgRec)
+	}
+
+	// 2. Huada dnbc4tools3.0 uses outs/ + <ID>_scRNA_report.html + metrics_summary.xls and renders Huada metric columns in completion mail.
+	aCfg := &AnalysisCfg{
+		Enabled:       true,
+		ArchiveRoot:   "/share/home/guests04/results",
+		NodeWorkRoots: map[string]string{"node01": "/share1/node-01/guests04/work"},
+	}
+	gHuada := &SampleGroupRecord{
+		GroupKey:   "HUADA-1087",
+		DisplayID:  "CMGI1087",
+		Platform:   "huada",
+		Pipeline:   pipelineDNBC4ToolsRNA,
+		TargetNode: "node01",
+		SGEJobID:   "272",
+		ArchiveDir: "/share/home/guests04/results/CMGI1087",
+		Libraries: map[string]*LibraryDelivery{
+			"huada_cdna":  {SampleID: "CMGI1087", Role: "huada_cdna", FastqDirs: []string{"/share/raw/CMGI1087"}, R1Files: []string{"/share/raw/CMGI1087/R1.fq.gz"}, R2Files: []string{"/share/raw/CMGI1087/R2.fq.gz"}},
+			"huada_oligo": {SampleID: "OMGI1087", Role: "huada_oligo", FastqDirs: []string{"/share/raw/OMGI1087"}, R1Files: []string{"/share/raw/OMGI1087/R1.fq.gz"}, R2Files: []string{"/share/raw/OMGI1087/R2.fq.gz"}},
+		},
+		Metadata: &SampleMetadata{Species: "Homo_sapiens"},
+		Metrics: map[string]string{
+			"Estimated number of cell":                  "13,304",
+			"Mean reads per cell":                       "29,597",
+			"Median genes per cell":                     "1,528",
+			"cDNA Valid barcodes":                       "92.68%",
+			"Reads mapped confidently to transcriptome": "80.51%",
+		},
+	}
+	planH, err := BuildPipelinePlan(gHuada, aCfg, "node01", "CMGI1087_run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planH.OutputSubdir != "outs" || planH.MetricsCSVRelPath != "outs/metrics_summary.xls" {
+		t.Fatalf("expected Huada outs + metrics_summary.xls, got subdir=%q metrics=%q", planH.OutputSubdir, planH.MetricsCSVRelPath)
+	}
+	scriptH, err := RenderWrapperScript(planH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(scriptH, "CMGI1087_scRNA_report.html") || !strings.Contains(scriptH, `endswith((".xls", ".tsv"))`) {
+		t.Fatalf("expected Huada report check and TSV delimiter support in wrapper script")
+	}
+	_, plainBody, htmlBody := RenderCompletionEmailContent(c.Notify, NotificationBatch{
+		BatchKey: "mail:2857",
+		Tasks:    []*Task{{ID: "t1", Vendor: "haplox", Address: "rayfile://host/dir"}},
+		Groups:   []*SampleGroupRecord{gHuada},
+	}, false, "")
+	for _, want := range []string{"13,304", "29,597", "1,528", "80.51%"} {
+		if !strings.Contains(plainBody, want) || !strings.Contains(htmlBody, want) {
+			t.Fatalf("expected Huada metric %q in completion email, plain=%s", want, plainBody)
+		}
+	}
+	if !strings.Contains(htmlBody, "92.68%") {
+		t.Fatalf("expected Huada cDNA Valid barcodes 92.68%% in HTML email")
+	}
+
+	// 3. Reversed Xingyuan MD5 header ("filename\tmd5value") is stripped by writeAutoMultiDirMD5Script.
+	var md5Job strings.Builder
+	writeAutoMultiDirMD5Script(&md5Job, VendorServerCfg{MD5File: "md5.txt"}, "/data/dest", false, "")
+	if !strings.Contains(md5Job.String(), `(file(name)?|path)[[:space:]]+md5(value|sum)?`) {
+		t.Fatalf("expected reversed filename/md5value header regex in auto MD5 script")
+	}
+}
+
 
 
 

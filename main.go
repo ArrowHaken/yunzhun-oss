@@ -318,11 +318,24 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 	// (e.g., email arrived while SSH jump-host tunnel was offline) so this scan re-hydrates them via PEEK.
 	recoveredCreds := false
 	for _, t := range state.Tasks {
-		if !t.ManualIgnored && t.Status == taskBlocked && strings.Contains(t.Error, "missing transient ") {
-			t.Status = taskPending
-			t.Attempts = 0
-			t.Error = ""
+		if !t.ManualIgnored && isSelfGeneratedNotificationMail(cfg, &Mail{Subject: t.SourceSubject, SenderAddr: t.SourceSender}) {
+			t.ManualIgnored = true
+			t.Status = taskBlocked
+			t.Error = "系统自身发送的生信交付完成回执通知，自动忽略"
 			recoveredCreds = true
+			continue
+		}
+		if !t.ManualIgnored && t.Status == taskBlocked {
+			if strings.Contains(t.Error, "missing transient ") {
+				t.Status = taskPending
+				t.Attempts = 0
+				t.Error = ""
+				recoveredCreds = true
+			} else if strings.Contains(t.Error, "invalid checksum manifest syntax:") && t.Attempts < cfg.Runtime.MaxAttempts {
+				t.Status = taskPending
+				t.Error = ""
+				recoveredCreds = true
+			}
 		}
 	}
 	if recoveredCreds {
@@ -554,11 +567,39 @@ func waitContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// isSelfGeneratedNotificationMail detects outbound completion/alert emails sent by yunzhun-oss itself
+// (which quote OSS/OBS delivery URIs in their summary table and arrive in recipients' monitored inboxes),
+// preventing self-echo redelivery loops.
+func isSelfGeneratedNotificationMail(cfg *Config, m *Mail) bool {
+	if m == nil {
+		return false
+	}
+	subj := strings.TrimSpace(m.Subject)
+	if strings.Contains(subj, "【生信自动交付完成】") ||
+		strings.Contains(subj, "[生信自动交付完成]") ||
+		strings.Contains(subj, "单细胞标准生信自动交付") {
+		return true
+	}
+	if cfg != nil && cfg.Notify != nil {
+		if from := strings.TrimSpace(cfg.Notify.From); from != "" && strings.EqualFold(strings.TrimSpace(m.SenderAddr), from) {
+			return true
+		}
+		if pfx := strings.TrimSpace(cfg.Notify.SubjectPrefix); pfx != "" && strings.Contains(subj, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
 // recordDelivery commits nothing on error: tasks and the message record are added together.
 func recordDelivery(cfg *Config, mailbox MailboxCfg, state *State, m *Mail) error {
-	groups, err := ClassifyAll(m, cfg.Vendors)
-	if err != nil {
-		return err
+	var groups []Classified
+	var err error
+	if !isSelfGeneratedNotificationMail(cfg, m) {
+		groups, err = ClassifyAll(m, cfg.Vendors)
+		if err != nil {
+			return err
+		}
 	}
 	meta := ParseMailMetadata(m)
 	mailScope := mailboxScope(mailbox, m.UIDValidity)
@@ -733,7 +774,11 @@ func runBaselineScan(ctx context.Context, cfg *Config, accounts []mailAccount, o
 		for _, m := range mails {
 			mailScope := mailboxScope(account.cfg, m.UIDValidity)
 			mailKey := messageKey(mailScope, m.UID)
-			groups, cErr := ClassifyAll(m, cfg.Vendors)
+			var groups []Classified
+			var cErr error
+			if !isSelfGeneratedNotificationMail(cfg, m) {
+				groups, cErr = ClassifyAll(m, cfg.Vendors)
+			}
 			meta := ParseMailMetadata(m)
 			rec := &MessageState{
 				Scope:      mailScope,

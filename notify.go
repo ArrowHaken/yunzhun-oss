@@ -429,6 +429,15 @@ func pickMetric(m map[string]string, keys ...string) string {
 			return v
 		}
 	}
+	for _, k := range keys {
+		for mk, mv := range m {
+			if strings.EqualFold(strings.TrimSpace(mk), k) {
+				if v := strings.TrimSpace(mv); v != "" {
+					return v
+				}
+			}
+		}
+	}
 	return "—"
 }
 
@@ -498,7 +507,7 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 		if g.Deliverables != nil && g.Deliverables["outs_dir"] != "" {
 			outsDir = g.Deliverables["outs_dir"]
 		}
-		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Annotated Cells")
+		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Annotated Cells")
 		meanReads := pickMetric(g.Metrics, "Mean Reads per Cell", "Mean Raw Reads per Cell")
 		medianGenes := pickMetric(g.Metrics, "Median Genes per Cell")
 		txMap := pickMetric(g.Metrics, "Reads Mapped to Transcriptome", "Reads Mapped Confidently to Transcriptome")
@@ -558,10 +567,10 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 		if g.Deliverables != nil && g.Deliverables["outs_dir"] != "" {
 			outsDir = g.Deliverables["outs_dir"]
 		}
-		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Annotated Cells")
+		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Annotated Cells")
 		meanReads := pickMetric(g.Metrics, "Mean Reads per Cell", "Mean Raw Reads per Cell")
 		medianGenes := pickMetric(g.Metrics, "Median Genes per Cell")
-		validBC := pickMetric(g.Metrics, "Valid Barcodes")
+		validBC := pickMetric(g.Metrics, "Valid Barcodes", "cDNA Valid barcodes")
 		txMap := pickMetric(g.Metrics, "Reads Mapped to Transcriptome", "Reads Mapped Confidently to Transcriptome")
 		reportLink := ""
 		if monitorURL != "" {

@@ -250,17 +250,17 @@ def detect_cellranger_substage(log_tail: str, status: str, missing_roles: list =
         return {"step": 1, "total": 6, "label": "SGE 队列已接单，准备启动本地 NVMe 工作区", "percent": 10}
 
     text = log_tail
-    if "STAGE='archive'" in text or "Saving pipestance info" in text or "Pipestance completed successfully" in text:
+    if "STAGE='archive'" in text or "Saving pipestance info" in text or "Pipestance completed successfully" in text or "Analysis Finished Elapsed Time" in text:
         return {"step": 6, "total": 6, "label": "回传归档 outs/ 至 /share 并清理本地 SSD", "percent": 95}
-    if any(k in text for k in ("MULTI_REPORTER", "SUMMARIZE_REPORTS", "CLUSTERING", "RUN_PCA", "RUN_TSNE", "RUN_UMAP", "CHOOSE_CLOUPE")):
-        return {"step": 5, "total": 6, "label": "降维聚类 & 生成官方 web_summary.html 报告", "percent": 84}
-    if any(k in text for k in ("SORT_BY_POS", "WRITE_POS_BAM", "MERGE_POS_BAM", "INDEX_POS_BAM", "ATTACH_BCS_AND_UMIS")):
-        return {"step": 4, "total": 6, "label": "合成并排序 possorted_genome_bam.bam", "percent": 68}
-    if any(k in text for k in ("ALIGN_AND_COUNT", "INITIAL_ALIGN_AND_COUNT", "SUBSAMPLE_BARCODES")):
+    if any(k in text for k in ("MULTI_REPORTER", "SUMMARIZE_REPORTS", "CLUSTERING", "RUN_PCA", "RUN_TSNE", "RUN_UMAP", "CHOOSE_CLOUPE", "Generating analysis report", "Performing dimensionality reduction")):
+        return {"step": 5, "total": 6, "label": "降维聚类 & 生成官方质控报告", "percent": 84}
+    if any(k in text for k in ("SORT_BY_POS", "WRITE_POS_BAM", "MERGE_POS_BAM", "INDEX_POS_BAM", "ATTACH_BCS_AND_UMIS", "Generating position-sorted BAM")):
+        return {"step": 4, "total": 6, "label": "合成并排序基因组比对 BAM", "percent": 68}
+    if any(k in text for k in ("ALIGN_AND_COUNT", "INITIAL_ALIGN_AND_COUNT", "SUBSAMPLE_BARCODES", "Performing read alignment and UMI counting", "Generating raw gene expression matrix")):
         return {"step": 3, "total": 6, "label": "STAR 参考基因组比对 & UMI 表达矩阵定量", "percent": 48}
-    if any(k in text for k in ("MAKE_SHARD", "BARCODE_CORRECTION", "MAKE_CORRECTION_MAP", "WRITE_BARCODE_INDEX")):
+    if any(k in text for k in ("MAKE_SHARD", "BARCODE_CORRECTION", "MAKE_CORRECTION_MAP", "WRITE_BARCODE_INDEX", "Starting oligo library filtering", "Starting cDNA library filtering")):
         return {"step": 2, "total": 6, "label": "FASTQ 分片 & 细胞 Barcode 校验纠错", "percent": 26}
-    return {"step": 1, "total": 6, "label": "Martian 运行时初始化 & 输入/基因组预检", "percent": 14}
+    return {"step": 1, "total": 6, "label": "生信运行时初始化 & 输入/基因组预检", "percent": 14}
 
 
 class TelemetryCollector:
@@ -873,6 +873,9 @@ done
         deliveries_by_id = {}
         deliveries = []
         for tid, t in sorted(tasks_map.items(), key=lambda kv: kv[1].get("updated_at", ""), reverse=True):
+            subj_chk = (t.get("source_subject") or "").strip()
+            if "【生信自动交付完成】" in subj_chk or "[生信自动交付完成]" in subj_chk or "单细胞标准生信自动交付" in subj_chk:
+                continue
             vendor = t.get("vendor", "")
             status = t.get("status", "pending")
             manual_ignored = bool(t.get("manual_ignored", False))
@@ -1106,7 +1109,7 @@ done
                 "home_quota_gb": 2800,
                 "min_share_free_gb": 1024,
                 "min_work_free_gb": 500,
-                "max_concurrent_jobs": 2,
+                "max_concurrent_jobs": 4,
                 "local_cores": 12,
                 "local_mem_gb": 96,
                 "nice_level": 10,
@@ -1272,6 +1275,10 @@ done
                     decision = "accepted"
 
             subject = (m.get("subject") or "").strip()
+            if "【生信自动交付完成】" in subject or "[生信自动交付完成]" in subject or "单细胞标准生信自动交付" in subject:
+                decision = "filtered"
+                reason = "系统自身发送的生信交付完成回执通知，自动忽略"
+                tids = []
             sender = (m.get("sender") or "").strip()
             mailbox = (m.get("mailbox") or "").strip()
             raw_date = (m.get("date") or "").strip()
@@ -1439,6 +1446,7 @@ done
                 candidates.append(posixpath.join(g["archive_dir"], "outs", "web_summary.html"))
                 clean_disp = re.sub(r"[^A-Za-z0-9_-]+", "_", (disp or "").strip()).strip("_-")
                 if clean_disp:
+                    candidates.append(posixpath.join(g["archive_dir"], "outs", f"{clean_disp}_scRNA_report.html"))
                     candidates.append(posixpath.join(g["archive_dir"], "outs", "per_sample_outs", clean_disp, "web_summary.html"))
             out_label = disp
         for ws in candidates:
