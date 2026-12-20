@@ -1374,11 +1374,15 @@ func TestSelfGeneratedNotificationAndHuadaOutsDeliverables(t *testing.T) {
 		t.Fatalf("expected Huada cDNA Valid barcodes 92.68%% in HTML email")
 	}
 
-	// 3. Reversed Xingyuan MD5 header ("filename\tmd5value") is stripped by writeAutoMultiDirMD5Script.
+	// 3. Reversed Xingyuan MD5 header ("filename\tmd5value") is stripped by writeAutoMultiDirMD5Script,
+	// and CleanupFailedIncoming emits stale-attempt garbage collection upon success.
 	var md5Job strings.Builder
-	writeAutoMultiDirMD5Script(&md5Job, VendorServerCfg{MD5File: "md5.txt"}, "/data/dest", false, "")
+	writeAutoMultiDirMD5Script(&md5Job, VendorServerCfg{MD5File: "md5.txt", CleanupFailedIncoming: true}, "55c76515e08c71ead8635e68ccddce2a", "/data/dest", false, "")
 	if !strings.Contains(md5Job.String(), `(file(name)?|path)[[:space:]]+md5(value|sum)?`) {
 		t.Fatalf("expected reversed filename/md5value header regex in auto MD5 script")
+	}
+	if !strings.Contains(md5Job.String(), `old_inc in "$root/.yunzhun/"`) || !strings.Contains(md5Job.String(), `old_att in "$root/deliveries/"`) {
+		t.Fatalf("expected stale failed-attempt directory sweep in auto MD5 script")
 	}
 }
 

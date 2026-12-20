@@ -235,6 +235,28 @@ func taskScript(t *Task, s VendorServerCfg, address, configName, id string) (str
 	return taskScriptWithRuntime(t, s, RuntimeCfg{}, address, configName, id)
 }
 
+func isSafeTaskSegment(id string) bool {
+	if len(id) < 8 || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func writeStaleAttemptCleanupScript(job *strings.Builder, s VendorServerCfg, taskID string) {
+	if !s.CleanupFailedIncoming || !isSafeTaskSegment(taskID) {
+		return
+	}
+	qTask := shellQuote(taskID)
+	fmt.Fprintf(job, "  for old_inc in \"$root/.yunzhun/\"%s/*/incoming; do if [ -e \"$old_inc\" ]; then rm -rf -- \"$old_inc\" 2>/dev/null || true; fi; done\n", qTask)
+	fmt.Fprintf(job, "  for old_att in \"$root/deliveries/\"%s/*; do if [ -d \"$old_att\" ] && [ \"$(realpath -m -- \"$old_att\")\" != \"$actual_destination\" ]; then rm -rf -- \"$old_att\" 2>/dev/null || true; fi; done\n", qTask)
+}
+
 func writeDiskGuardScript(job *strings.Builder, rt RuntimeCfg, estimatedGB float64) {
 	if rt.MinFreeGB <= 0 && rt.MaxRootUsageGB <= 0 {
 		return
@@ -304,6 +326,7 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 	cleanupIncoming := ""
 	if s.CleanupFailedIncoming && useIncoming {
 		cleanupIncoming = fmt.Sprintf("rm -rf -- %s; ", shellQuote(incomingDir))
+		fmt.Fprintf(&job, "incoming_cleanup_dir=%s\ntrap 'rc=$?; if [ \"$rc\" -ne 0 ] && [ -n \"$incoming_cleanup_dir\" ]; then rm -rf -- \"$incoming_cleanup_dir\" 2>/dev/null || true; fi' EXIT\n", shellQuote(incomingDir))
 	}
 
 	download := ""
@@ -350,12 +373,13 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 			// Publish haplox incoming directory atomically into isolated destination.
 			job.WriteString("mkdir -p -- \"$(dirname -- \"$destination\")\"\nif test -e \"$destination\"; then echo 'result destination already exists' >&2; exit 65; fi\nmv -- \"$incoming\" \"$destination\"\n")
 		}
+		writeStaleAttemptCleanupScript(&job, s, t.ID)
 		job.WriteString("echo 'download completed (no checksum manifest configured)'\nexit 0\n")
 		return job.String(), nil
 	}
 
 	if s.VerifySubdir == "auto" {
-		writeAutoMultiDirMD5Script(&job, s, verifySettings.DownloadRoot, t.Vendor != "xingyuan", cleanupIncoming)
+		writeAutoMultiDirMD5Script(&job, s, t.ID, verifySettings.DownloadRoot, t.Vendor != "xingyuan", cleanupIncoming)
 		return job.String(), nil
 	}
 
@@ -398,6 +422,7 @@ process_rc=0
   mv -- "$stage" "$destination"
 `)
 	}
+	writeStaleAttemptCleanupScript(&job, s, t.ID)
 	job.WriteString(`  echo "verified; result: $destination; logs: $meta"
   exit 0
 fi
@@ -428,7 +453,7 @@ exit 67
 // writeAutoMultiDirMD5Script discovers MD5 manifests either at the delivery root or across
 // per-sample subdirectories (Q2.3: Xingyuan at root, Novogene in subdirectories), verifies
 // every manifest strictly, quarantines damaged files, and publishes verified files atomically.
-func writeAutoMultiDirMD5Script(job *strings.Builder, s VendorServerCfg, scanRoot string, publishFromStage bool, cleanupIncoming string) {
+func writeAutoMultiDirMD5Script(job *strings.Builder, s VendorServerCfg, taskID, scanRoot string, publishFromStage bool, cleanupIncoming string) {
 	fmt.Fprintf(job, "scan_root=$(realpath -- %s)\nmanifest_name=%s\n", shellQuote(scanRoot), shellQuote(path.Base(s.MD5File)))
 	job.WriteString(`find "$scan_root" -type f -iname "$manifest_name" | sort > "$meta/manifests.list"
 if test ! -s "$meta/manifests.list"; then
@@ -561,6 +586,7 @@ process_rc=0
   mv -- "$stage" "$destination"
 `)
 	}
+	writeStaleAttemptCleanupScript(job, s, taskID)
 	job.WriteString(`  echo "verified (auto multi-manifest); result: $destination; logs: $meta"
   exit 0
 fi
