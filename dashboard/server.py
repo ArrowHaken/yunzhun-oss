@@ -217,16 +217,54 @@ def atomic_write_text(target: Path, content: str, mode: int = 0o600):
                 pass
 
 
-def species_display(sp: str) -> dict:
+def species_display(sp: str, family: str = "") -> dict:
     s = (sp or "").strip()
     low = s.lower().replace("-", "_").replace(" ", "_")
+    is_huada = (family or "").upper() == "HUADA"
     if low in ("homo_sapiens", "human", "人", "人类", "grch38", "hg38", "hsapiens"):
-        return {"code": "Homo_sapiens", "label": "人类 (Homo sapiens)", "genome": "refdata-gex-GRCh38-2020-A", "supported": True}
+        return {
+            "code": "Homo_sapiens",
+            "label": "人类 (Homo sapiens)",
+            "genome": "huada/gencode.v32" if is_huada else "refdata-gex-GRCh38-2020-A",
+            "supported": True,
+        }
     if low in ("mus_musculus", "mouse", "鼠", "小鼠", "mm10", "grcm38", "mmusculus"):
-        return {"code": "Mus_musculus", "label": "小鼠 (Mus musculus)", "genome": "refdata-gex-mm10-2020-A", "supported": True}
+        return {
+            "code": "Mus_musculus",
+            "label": "小鼠 (Mus musculus)",
+            "genome": "huada/gencode.vM23" if is_huada else "refdata-gex-mm10-2020-A",
+            "supported": True,
+        }
+    if low in ("rattus_norvegicus", "rat", "大鼠", "rn6", "rn7", "mratbn7", "mratbn7.2"):
+        if is_huada:
+            return {
+                "code": "Rattus_norvegicus",
+                "label": "大鼠 (Rattus norvegicus)",
+                "genome": "Rattus_norvegicus/transcriptome/huada",
+                "supported": True,
+            }
+        return {
+            "code": "Rattus_norvegicus",
+            "label": "大鼠 (Rattus norvegicus)",
+            "genome": "10x大鼠待确认 (Rn6 / mRatBN7.2)",
+            "supported": False,
+        }
     if not low:
-        return {"code": "", "label": "待关联物种", "genome": "待人工或台账指定", "supported": False}
-    return {"code": s, "label": f"{s} (非常规物种)", "genome": "需人工确认参考基因组", "supported": False}
+        return {"code": "", "label": "待关联物种", "genome": "待台账同步或指定", "supported": False}
+    return {"code": s, "label": f"{s} (待对齐基因组)", "genome": "需与生信确认参考基因组路径", "supported": False}
+
+
+def aligned_species_options(family: str) -> list:
+    if (family or "").upper() == "HUADA":
+        return [
+            {"code": "Homo_sapiens", "label": "人类 (gencode.v32)", "short": "人类", "btn_cls": "btn-primary"},
+            {"code": "Mus_musculus", "label": "小鼠 (gencode.vM23)", "short": "小鼠", "btn_cls": "btn-ok"},
+            {"code": "Rattus_norvegicus", "label": "大鼠 (Huada Rat)", "short": "大鼠", "btn_cls": "btn-warn"},
+        ]
+    return [
+        {"code": "Homo_sapiens", "label": "人类 (GRCh38)", "short": "人类", "btn_cls": "btn-primary"},
+        {"code": "Mus_musculus", "label": "小鼠 (mm10)", "short": "小鼠", "btn_cls": "btn-ok"},
+    ]
 
 
 def detect_cellranger_substage(log_tail: str, status: str, missing_roles: list = None, pause_dispatch: bool = False) -> dict:
@@ -308,11 +346,14 @@ class TelemetryCollector:
 
     def update_sample_species(self, sample_id: str, species: str) -> dict:
         sid = (sample_id or "").strip()
-        sp_info = species_display(species)
         if not sid or not SAFE_CODE_RE.match(sid):
             raise ValueError("样本编号格式不合法")
-        if sp_info["code"] not in ("Homo_sapiens", "Mus_musculus"):
-            raise ValueError("仅支持一键设为 Homo_sapiens (人类) 或 Mus_musculus (小鼠)")
+        hint = infer_sample_hint(sid)
+        sp_info = species_display(species, hint["family"])
+        if sp_info["code"] not in ("Homo_sapiens", "Mus_musculus", "Rattus_norvegicus") or not sp_info["supported"]:
+            if sp_info["code"] == "Rattus_norvegicus":
+                raise ValueError("10x 平台大鼠参考基因组尚未与生信确认（集群存在 Rn6 与 mRatBN7.2 两版），当前仅华大平台已启用大鼠自动分析")
+            raise ValueError("当前仅支持指定已与云准对齐参考基因组的物种（10x: 人类/小鼠；华大: 人类/小鼠/大鼠）")
 
         meta_path = self.base_dir / "sample_metadata.yaml"
         existing = parse_simple_sample_metadata(meta_path)
@@ -841,6 +882,11 @@ done
             re.search(r"(?m)^\s*pause_dispatch:\s*true\b", cfg_raw)
             or re.search(r"(?m)^analysis:\s*\n\s*enabled:\s*false\b", cfg_raw)
         )
+        m_hq = re.search(r"(?m)^\s*max_home_usage_gb:\s*(\d+)\b", cfg_raw)
+        home_quota_gb = int(m_hq.group(1)) if m_hq else 5200
+        m_mc = re.search(r"(?m)^\s*max_concurrent_jobs:\s*(\d+)\b", cfg_raw)
+        max_concurrent_jobs = int(m_mc.group(1)) if m_mc else 4
+        shimo_unres_all = (shimo_sync_doc or {}).get("unresolved") or {}
 
         groups_map = analysis_doc.get("groups") or {}
         tasks_map = tasks_doc.get("tasks") or {}
@@ -948,8 +994,9 @@ done
             covered_raw_ids.add(disp)
 
             meta = g.get("metadata") or self._lookup_local_species(disp, sample_meta, shimo_map)
-            sp = species_display(meta.get("species", ""))
             hint = infer_sample_hint(disp)
+            sp = species_display(meta.get("species", ""), hint["family"])
+            unres_entry = shimo_unres_all.get(disp) or shimo_unres_all.get(hint["shimo_base_id"]) or {}
             sdir = g.get("script_dir", "")
             log_tail = remote.get("sge_logs", {}).get(sdir, "")
             st = g.get("status", "waiting_libraries")
@@ -995,6 +1042,9 @@ done
                 "kit_category": kit_disp,
                 "engine": engine_disp,
                 "species": sp,
+                "species_options": aligned_species_options(hint["family"]),
+                "shimo_unresolved_status": unres_entry.get("status", ""),
+                "shimo_detected_species": unres_entry.get("raw_species", ""),
                 "status": st,
                 "task_ids": task_ids,
                 "missing_roles": missing_roles,
@@ -1023,8 +1073,8 @@ done
                     continue
                 covered_raw_ids.add(raw_id)
                 meta = self._lookup_local_species(raw_id, sample_meta, shimo_map)
-                sp = species_display(meta.get("species", ""))
                 hint = infer_sample_hint(raw_id)
+                sp = species_display(meta.get("species", ""), hint["family"])
                 wait_label = "等待当前邮件批次云端下载与 MD5 核验完成" if t_status == "running" else (
                     "批次已暂停，等待人工确认" if t_status == "blocked" else "等待批次启动下载"
                 )
@@ -1106,10 +1156,10 @@ done
                 "share_free_gb": share_free,
                 "share_total_gb": share_total,
                 "home_used_gb": home_used,
-                "home_quota_gb": 2800,
+                "home_quota_gb": home_quota_gb,
                 "min_share_free_gb": 1024,
                 "min_work_free_gb": 500,
-                "max_concurrent_jobs": 4,
+                "max_concurrent_jobs": max_concurrent_jobs,
                 "local_cores": 12,
                 "local_mem_gb": 96,
                 "nice_level": 10,
@@ -1359,15 +1409,32 @@ done
                 continue
             if sc["status"] == "waiting_metadata":
                 unres_info = shimo_unres.get(sc["sample_id"]) or shimo_unres.get(sc["shimo_base_id"]) or {}
+                unres_status = unres_info.get("status", "")
                 shimo_reason = unres_info.get("reason", "")
-                items.append({
-                    "kind": "missing_species",
-                    "group_key": sc["group_key"],
-                    "sample_id": sc["sample_id"],
-                    "shimo_base_id": sc["shimo_base_id"],
-                    "title": f"样本 {sc['sample_id']}（石墨基础号: {sc['shimo_base_id']}）缺少物种信息",
-                    "reason": (f"石墨自动查表结果：{shimo_reason}。 " if shimo_reason else "") + "为防止用错参考基因组，系统已自动暂停该样本投递；请核实石墨填写后等待自动同步，或直接一键指定人/小鼠。",
-                })
+                sp_opts = sc.get("species_options") or []
+                if unres_status == "unsupported_species":
+                    items.append({
+                        "kind": "missing_species",
+                        "group_key": sc["group_key"],
+                        "sample_id": sc["sample_id"],
+                        "shimo_base_id": sc["shimo_base_id"],
+                        "allow_quick_species": False,
+                        "species_options": [],
+                        "title": f"样本 {sc['sample_id']}（石墨基础号: {sc['shimo_base_id']}）登记为尚未接入默认基因组的物种",
+                        "reason": (f"{shimo_reason}。 " if shimo_reason else "") + "集群 /share/database/genome/ 共建有 42 个物种目录，但该物种在当前平台尚未对齐默认版本；为防跑错，请与生信老师确认路径后再接入（不提供误导性的其他物种快捷按钮）。",
+                    })
+                else:
+                    opt_names = " / ".join(o["short"] for o in sp_opts) or "已对齐物种"
+                    items.append({
+                        "kind": "missing_species",
+                        "group_key": sc["group_key"],
+                        "sample_id": sc["sample_id"],
+                        "shimo_base_id": sc["shimo_base_id"],
+                        "allow_quick_species": True,
+                        "species_options": sp_opts,
+                        "title": f"样本 {sc['sample_id']}（石墨基础号: {sc['shimo_base_id']}）待补充物种信息",
+                        "reason": (f"石墨自动查表结果：{shimo_reason}。 " if shimo_reason else "") + f"为防止用错参考基因组，系统已自动暂停该样本投递；请等石墨补填后自动同步，或从右侧当前平台已对齐基因组的物种（{opt_names}）中手动指定。",
+                    })
             elif sc["status"] in ("blocked", "failed"):
                 items.append({
                     "kind": "blocked_sample",

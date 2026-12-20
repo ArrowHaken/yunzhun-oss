@@ -1382,6 +1382,54 @@ func TestSelfGeneratedNotificationAndHuadaOutsDeliverables(t *testing.T) {
 	}
 }
 
+func TestHuadaRatSupportedAnd10xRatFailsClosed(t *testing.T) {
+	huadaRatRef, err := ResolveReference("大鼠", "huada_rna", nil)
+	if err != nil || huadaRatRef != "/share/database/genome/Rattus_norvegicus/transcriptome/huada" {
+		t.Fatalf("expected Huada Rat reference, got %q err=%v", huadaRatRef, err)
+	}
+	if _, err := ResolveReference("大鼠", "gex", nil); err == nil || !strings.Contains(err.Error(), "Rn6") {
+		t.Fatalf("expected 10x Rat to fail closed with Rn6/mRatBN7.2 note, got err=%v", err)
+	}
+
+	aCfg := &AnalysisCfg{
+		Enabled:       true,
+		ArchiveRoot:   "/share/home/guests04/results",
+		NodeWorkRoots: map[string]string{"node01": "/share1/node-01/guests04/work"},
+	}
+	gHuadaRat := &SampleGroupRecord{
+		GroupKey:  "HUADA-1089",
+		DisplayID: "CMGI1089",
+		Platform:  "huada",
+		Libraries: map[string]*LibraryDelivery{
+			"huada_cdna":  {SampleID: "CMGI1089", Role: "huada_cdna", FastqDirs: []string{"/share/raw/CMGI1089"}, R1Files: []string{"/share/raw/CMGI1089/R1.fq.gz"}, R2Files: []string{"/share/raw/CMGI1089/R2.fq.gz"}},
+			"huada_oligo": {SampleID: "OMGI1089", Role: "huada_oligo", FastqDirs: []string{"/share/raw/OMGI1089"}, R1Files: []string{"/share/raw/OMGI1089/R1.fq.gz"}, R2Files: []string{"/share/raw/OMGI1089/R2.fq.gz"}},
+		},
+		Metadata: &SampleMetadata{Species: "大鼠"},
+	}
+	planRat, err := BuildPipelinePlan(gHuadaRat, aCfg, "node01", "CMGI1089_run1")
+	if err != nil {
+		t.Fatalf("BuildPipelinePlan for Huada Rat failed: %v", err)
+	}
+	cmdStr := strings.Join(planRat.CommandArgs, " ")
+	if !strings.Contains(cmdStr, "/share/database/genome/Rattus_norvegicus/transcriptome/huada") {
+		t.Fatalf("expected Huada Rat genomeDir in command, got: %s", cmdStr)
+	}
+
+	g10xRat := &SampleGroupRecord{
+		GroupKey:  "3GEMX-999",
+		DisplayID: "AM3HX999",
+		Platform:  "10x",
+		IsGEMX:    true,
+		Libraries: map[string]*LibraryDelivery{
+			"gex": {SampleID: "AM3HX999", Role: "gex", FastqDirs: []string{"/share/raw/AM3HX999"}},
+		},
+		Metadata: &SampleMetadata{Species: "大鼠"},
+	}
+	if _, err := BuildPipelinePlan(g10xRat, aCfg, "node01", "AM3HX999_run1"); err == nil {
+		t.Fatal("expected 10x Rat BuildPipelinePlan to fail closed")
+	}
+}
+
 
 
 

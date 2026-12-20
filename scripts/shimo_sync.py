@@ -60,6 +60,7 @@ FLEX_DETAIL_SHEETS = [
 
 HUMAN_TOKENS = {"人", "人类", "human", "homo_sapiens", "homo sapiens", "grch38", "hg38", "hsapiens"}
 MOUSE_TOKENS = {"鼠", "小鼠", "mouse", "mus_musculus", "mus musculus", "mm10", "grcm38", "mmusculus"}
+RAT_TOKENS = {"大鼠", "rat", "rattus_norvegicus", "rattus norvegicus", "rn6", "rn7", "mratbn7", "mratbn7.2"}
 
 ID_HEADERS = {"测序标号", "测序编号", "文库编号", "文库名称", "样本编号", "样品编号", "sample_id", "sampleid", "sample"}
 SPECIES_HEADERS = {"物种名称", "物种", "样本物种", "species"}
@@ -126,7 +127,21 @@ def canonical_species(raw: str) -> str:
         return "人"
     if t in MOUSE_TOKENS or (raw or "").strip() in MOUSE_TOKENS:
         return "小鼠"
+    if t in RAT_TOKENS or (raw or "").strip() in RAT_TOKENS:
+        return "大鼠"
     return ""
+
+
+def is_huada_sample_record(primary_tok: str, raw_id: str, best: dict) -> bool:
+    """Returns True when a Shimo record belongs to the Huada C4 platform (where Rat reference is uniquely /share/database/genome/Rattus_norvegicus/transcriptome/huada)."""
+    if (best.get("sheet") or "").strip() == "华大平台":
+        return True
+    if "华大" in (best.get("kit_type") or ""):
+        return True
+    for tok in (primary_tok, raw_id, best.get("matched_id") or ""):
+        if re.match(r"(?i)^[CO]?MGI\d{1,6}$", (tok or "").strip()):
+            return True
+    return False
 
 
 def infer_expected_roles_from_kit(kit: str) -> str:
@@ -883,42 +898,51 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                         }
                     elif len(canon_set) == 1:
                         best = next(r for r in matched_records if r["canon_species"])
-                        # Merge expected_roles across any matched rows
-                        roles = sorted({
-                            rl
-                            for r in matched_records
-                            for rl in (r.get("expected_roles") or "").split(",")
-                            if rl.strip()
-                        })
-                        outcome = {
-                            "status": "resolved",
-                            "query_token": primary_tok,
-                            "matched_id": best["matched_id"],
-                            "species": best["canon_species"],
-                            "raw_species": best["raw_species"],
-                            "kit_type": best["kit_type"],
-                            "expected_roles": ",".join(roles),
-                            "flex_samples": "",
-                            "client": best["client"],
-                            "sample_name": best["sample_name"],
-                            "sheet": best["sheet"],
-                            "cell": best["cell"],
-                        }
-                        # If this is a 10x Flex library, look up its sub-sample -> BC00X rows in 《Flex样品子样品名称及探针》!
-                        if "flex" in (best["kit_type"] or "").lower() or re.match(r"(?i)^(FIX\d+|20\d{6}-F\d+)$", primary_tok):
-                            f_sheet, f_pairs, f_sps, _, flex_err = query_flex_subsamples_on_sheet(cands)
-                            if f_sps and best["canon_species"] not in f_sps:
-                                flex_err = f"主表物种({best['canon_species']})与《{f_sheet}》探针物种({','.join(sorted(f_sps))})冲突"
-                            if f_pairs and not flex_err:
-                                outcome["flex_samples"] = ";".join(f"{sn}:{bc}" for sn, bc in f_pairs)
+                        if best["canon_species"] == "大鼠" and not is_huada_sample_record(primary_tok, raw_id, best):
+                            outcome = {
+                                "status": "unsupported_species",
+                                "query_token": primary_tok,
+                                "raw_species": best["raw_species"] or "大鼠",
+                                "reason": f"石墨《{best['sheet']}》({best['cell']}) 中 {primary_tok} 物种填为「大鼠」，10x 平台大鼠参考基因组待与生信确认（集群同时存在 Rn6 与 mRatBN7.2 两版），已安全暂停",
+                                "matches": matched_records,
+                            }
+                        else:
+                            # Merge expected_roles across any matched rows
+                            roles = sorted({
+                                rl
+                                for r in matched_records
+                                for rl in (r.get("expected_roles") or "").split(",")
+                                if rl.strip()
+                            })
+                            outcome = {
+                                "status": "resolved",
+                                "query_token": primary_tok,
+                                "matched_id": best["matched_id"],
+                                "species": best["canon_species"],
+                                "raw_species": best["raw_species"],
+                                "kit_type": best["kit_type"],
+                                "expected_roles": ",".join(roles),
+                                "flex_samples": "",
+                                "client": best["client"],
+                                "sample_name": best["sample_name"],
+                                "sheet": best["sheet"],
+                                "cell": best["cell"],
+                            }
+                            # If this is a 10x Flex library, look up its sub-sample -> BC00X rows in 《Flex样品子样品名称及探针》!
+                            if "flex" in (best["kit_type"] or "").lower() or re.match(r"(?i)^(FIX\d+|20\d{6}-F\d+)$", primary_tok):
+                                f_sheet, f_pairs, f_sps, _, flex_err = query_flex_subsamples_on_sheet(cands)
+                                if f_sps and best["canon_species"] not in f_sps:
+                                    flex_err = f"主表物种({best['canon_species']})与《{f_sheet}》探针物种({','.join(sorted(f_sps))})冲突"
+                                if f_pairs and not flex_err:
+                                    outcome["flex_samples"] = ";".join(f"{sn}:{bc}" for sn, bc in f_pairs)
 
-                            already_local_flex = bool(flex_mapped_keys and any(c in flex_mapped_keys for c in cands))
-                            if not outcome["flex_samples"] and not already_local_flex:
-                                outcome["status"] = "missing_flex_subsamples"
-                                outcome["partial_tsv_save"] = True
-                                outcome["reason"] = flex_err or (
-                                    f"石墨《{best['sheet']}》登记为 Flex文库，但尚未在《Flex样品子样品名称及探针》子表中查到 {primary_tok} 的子样品与探针编号"
-                                )
+                                already_local_flex = bool(flex_mapped_keys and any(c in flex_mapped_keys for c in cands))
+                                if not outcome["flex_samples"] and not already_local_flex:
+                                    outcome["status"] = "missing_flex_subsamples"
+                                    outcome["partial_tsv_save"] = True
+                                    outcome["reason"] = flex_err or (
+                                        f"石墨《{best['sheet']}》登记为 Flex文库，但尚未在《Flex样品子样品名称及探针》子表中查到 {primary_tok} 的子样品与探针编号"
+                                    )
                     elif not raw_sp_set:
                         m0 = matched_records[0]
                         outcome = {
@@ -929,10 +953,12 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                         }
                     else:
                         m0 = matched_records[0]
+                        raw_joined = ", ".join(sorted(raw_sp_set))
                         outcome = {
                             "status": "unsupported_species",
                             "query_token": primary_tok,
-                            "reason": f"石墨《{m0['sheet']}》({m0['cell']}) 中 {primary_tok} 物种填为「{', '.join(sorted(raw_sp_set))}」（非常规人/小鼠参考基因组），需人工确认",
+                            "raw_species": raw_joined,
+                            "reason": f"石墨《{m0['sheet']}》({m0['cell']}) 中 {primary_tok} 物种填为「{raw_joined}」（当前未接入该物种默认参考基因组），需与生信确认集群参考基因组路径",
                             "matches": matched_records,
                         }
 
@@ -1156,6 +1182,7 @@ def main():
             unresolved_map[raw_id] = {
                 "query_token": qtok,
                 "status": item["status"],
+                "raw_species": item.get("raw_species", ""),
                 "reason": item["reason"],
                 "checked_at": cur_str,
             }
@@ -1195,7 +1222,7 @@ def main():
             subject=f"⚠️【生信物种待确认】{len(new_alerts)} 个样本在石墨台账中未自动匹配，请确认",
             headline=f"⚠️ {len(new_alerts)} 个新下机样本未能从石墨台账自动确认物种（已安全暂停）",
             rows=rows,
-            suggestion="系统秉持「不确定绝不盲跑参考基因组」原则，已暂停上述样本投递。请核实石墨《云珠广州项目表（新）》是否尚未填写，或直接打开监控台一键指定「人类 / 小鼠」放行。",
+            suggestion="系统秉持「不确定绝不盲跑参考基因组」原则，已暂停上述样本投递。若石墨尚未填写请等实验员补填或打开监控台指定；若为尚未接入的新物种，请与生信老师确认集群 /share/database/genome/ 对应版本后再接入。",
             monitor_url=args.monitor_url,
         )
 

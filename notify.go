@@ -409,9 +409,11 @@ func vendorDisplayName(v string) string {
 func speciesDisplayCN(sp string) string {
 	switch NormalizeSpecies(sp) {
 	case "Homo_sapiens":
-		return "人 (GRCh38-2020-A)"
+		return "人 (GRCh38)"
 	case "Mus_musculus":
-		return "小鼠 (mm10-2020-A)"
+		return "小鼠 (mm10)"
+	case "Rattus_norvegicus":
+		return "大鼠 (Rattus_norvegicus)"
 	default:
 		if strings.TrimSpace(sp) == "" {
 			return "—"

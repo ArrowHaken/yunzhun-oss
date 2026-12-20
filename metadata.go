@@ -81,6 +81,11 @@ var defaultYunzhunGenomeRefs = map[string]GenomeRefs{
 		HuadaRNA:     "/share/database/genome/Mus_musculus/transcriptome/huada/gencode.vM23",
 		FlexProbeSet: "/share/apps/10x/cellranger-9.0.1/probe_sets/Chromium_Mouse_Transcriptome_Probe_Set_v1.0.1_mm10-2020-A.csv",
 	},
+	"Rattus_norvegicus": {
+		// Verified on master01 (/share/home/rryang/scRNA/common/huada-node.sh): single unambiguous Huada rat reference.
+		// 10x rat (Rn6 vs mRatBN7.2) intentionally omitted until needed so 10x rat fails closed for confirmation.
+		HuadaRNA: "/share/database/genome/Rattus_norvegicus/transcriptome/huada",
+	},
 }
 
 // NormalizeSpecies canonicalizes common Chinese/English/assembly species names to cluster directory keys.
@@ -95,7 +100,7 @@ func NormalizeSpecies(raw string) string {
 		return "Homo_sapiens"
 	case "鼠", "小鼠", "mouse", "mus_musculus", "musmusculus", "mm10", "grcm38", "mmusculus":
 		return "Mus_musculus"
-	case "大鼠", "rat", "rattus_norvegicus", "rn6", "rn7":
+	case "大鼠", "rat", "rattus_norvegicus", "rn6", "rn7", "mratbn7", "mratbn7.2":
 		return "Rattus_norvegicus"
 	case "斑马鱼", "zebrafish", "danio_rerio":
 		return "Danio_rerio"
@@ -180,6 +185,9 @@ func ResolveReference(species, modality string, overrides map[string]GenomeRefs)
 	}
 	if p := lookup(defaultYunzhunGenomeRefs); p != "" {
 		return p, nil
+	}
+	if norm == "Rattus_norvegicus" && !strings.EqualFold(strings.TrimSpace(modality), "huada_rna") {
+		return "", fmt.Errorf("no reference genome configured for species=%q modality=%q (10x 大鼠集群同时存在 Rn6 与 mRatBN7.2，需与生信确认版本)", norm, modality)
 	}
 	return "", fmt.Errorf("no reference genome configured for species=%q modality=%q", norm, modality)
 }

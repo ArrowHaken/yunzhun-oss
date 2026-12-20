@@ -233,12 +233,30 @@
             </div>
           `;
         } else if (it.kind === "missing_species") {
-          actions = `
-            <div class="topbar-actions">
-              <button class="btn btn-sm btn-primary btn-set-species" data-sample="${esc(it.sample_id)}" data-species="Homo_sapiens" type="button">设为: 人类 (GRCh38)</button>
-              <button class="btn btn-sm btn-ok btn-set-species" data-sample="${esc(it.sample_id)}" data-species="Mus_musculus" type="button">设为: 小鼠 (mm10)</button>
-            </div>
-          `;
+          if (it.allow_quick_species === false) {
+            actions = `
+              <div class="topbar-actions">
+                <span class="badge badge-warn">待与生信确认集群参考基因组路径</span>
+              </div>
+            `;
+          } else {
+            const opts = (it.species_options && it.species_options.length)
+              ? it.species_options
+              : [
+                  { code: "Homo_sapiens", label: "人类 (GRCh38)", btn_cls: "btn-primary" },
+                  { code: "Mus_musculus", label: "小鼠 (mm10)", btn_cls: "btn-ok" },
+                ];
+            actions = `
+              <div class="topbar-actions">
+                ${opts
+                  .map(
+                    (o) =>
+                      `<button class="btn btn-sm ${esc(o.btn_cls || "btn-ghost")} btn-set-species" data-sample="${esc(it.sample_id)}" data-species="${esc(o.code)}" type="button">设为: ${esc(o.label)}</button>`
+                  )
+                  .join("")}
+              </div>
+            `;
+          }
         } else if (it.kind === "blocked_sample" && it.group_key) {
           actions = `
             <div class="topbar-actions">
@@ -303,12 +321,31 @@
 
     let speciesQuickBtns = "";
     if (s.status === "waiting_metadata") {
-      speciesQuickBtns = `
-        <div class="topbar-actions">
-          <button class="btn btn-sm btn-primary btn-set-species" data-sample="${esc(s.sample_id)}" data-species="Homo_sapiens" type="button">设为: 人类</button>
-          <button class="btn btn-sm btn-ok btn-set-species" data-sample="${esc(s.sample_id)}" data-species="Mus_musculus" type="button">设为: 小鼠</button>
-        </div>
-      `;
+      if (s.shimo_unresolved_status === "unsupported_species") {
+        speciesQuickBtns = `
+          <div class="meta-text" style="margin-top:6px">
+            石墨登记物种尚未配置当前平台默认参考基因组，待与生信确认集群路径后接入
+          </div>
+        `;
+      } else {
+        const opts = (s.species_options && s.species_options.length)
+          ? s.species_options
+          : [
+              { code: "Homo_sapiens", short: "人类", btn_cls: "btn-primary" },
+              { code: "Mus_musculus", short: "小鼠", btn_cls: "btn-ok" },
+            ];
+        speciesQuickBtns = `
+          <div class="topbar-actions" style="flex-wrap:wrap">
+            <span class="meta-text">手动指定 (已对齐基因组):</span>
+            ${opts
+              .map(
+                (o) =>
+                  `<button class="btn btn-sm ${esc(o.btn_cls || "btn-ghost")} btn-set-species" data-sample="${esc(s.sample_id)}" data-species="${esc(o.code)}" type="button">设为: ${esc(o.short || o.label)}</button>`
+              )
+              .join("")}
+          </div>
+        `;
+      }
     }
 
     let flexHtml = "";
