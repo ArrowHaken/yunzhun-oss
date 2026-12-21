@@ -509,12 +509,12 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 		if g.Deliverables != nil && g.Deliverables["outs_dir"] != "" {
 			outsDir = g.Deliverables["outs_dir"]
 		}
-		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Annotated Cells")
+		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Cells", "Annotated Cells")
 		meanReads := pickMetric(g.Metrics, "Mean Reads per Cell", "Mean Raw Reads per Cell")
 		medianGenes := pickMetric(g.Metrics, "Median Genes per Cell")
-		txMap := pickMetric(g.Metrics, "Reads Mapped to Transcriptome", "Reads Mapped Confidently to Transcriptome")
-		fmt.Fprintf(&pt, "- %s | 物种: %s | 流程: %s (%s) | 细胞数: %s | Mean Reads: %s | Median Genes: %s | 转录组比对: %s\n  集群路径: %s\n",
-			g.DisplayID, speciesDisplayCN(sp), g.Pipeline, g.TargetNode, cells, meanReads, medianGenes, txMap, outsDir)
+		genomeMap := pickMetric(g.Metrics, "Reads Mapped to Genome", "Mapped to genome", "Reads mapped to probe set")
+		fmt.Fprintf(&pt, "- %s | 物种: %s | 流程: %s (%s) | 细胞数: %s | Mean Reads: %s | Median Genes: %s | 基因组比对: %s\n  集群路径: %s\n",
+			g.DisplayID, speciesDisplayCN(sp), g.Pipeline, g.TargetNode, cells, meanReads, medianGenes, genomeMap, outsDir)
 	}
 
 	// Styled HTML body
@@ -551,7 +551,7 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 	hb.WriteString(`<div style="font-size:14px;font-weight:700;margin-bottom:10px;color:#0f172a;">样本质控指标与集群归档路径</div>`)
 	hb.WriteString(`<table style="width:100%;border-collapse:collapse;font-size:12.5px;border:1px solid #e2e8f0;">`)
 	hb.WriteString(`<thead><tr style="background:#f1f5f9;color:#475569;text-align:left;">`)
-	for _, col := range []string{"样本编号", "物种 / 参考基因组", "流程 & 节点", "预估细胞数", "Mean Reads", "Median Genes", "Valid Barcodes", "转录组比对率", "集群交付目录 / 在线报告"} {
+	for _, col := range []string{"样本编号", "物种 / 参考基因组", "流程 & 节点", "预估细胞数", "Mean Reads", "Median Genes", "Valid Barcodes", "基因组比对率", "集群交付目录 / 在线报告"} {
 		fmt.Fprintf(&hb, `<th style="padding:9px 10px;border-bottom:1px solid #cbd5e1;">%s</th>`, html.EscapeString(col))
 	}
 	hb.WriteString(`</tr></thead><tbody>`)
@@ -569,11 +569,11 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 		if g.Deliverables != nil && g.Deliverables["outs_dir"] != "" {
 			outsDir = g.Deliverables["outs_dir"]
 		}
-		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Annotated Cells")
+		cells := pickMetric(g.Metrics, "Estimated Number of Cells", "Estimated number of cell", "Cells", "Annotated Cells")
 		meanReads := pickMetric(g.Metrics, "Mean Reads per Cell", "Mean Raw Reads per Cell")
 		medianGenes := pickMetric(g.Metrics, "Median Genes per Cell")
 		validBC := pickMetric(g.Metrics, "Valid Barcodes", "cDNA Valid barcodes")
-		txMap := pickMetric(g.Metrics, "Reads Mapped to Transcriptome", "Reads Mapped Confidently to Transcriptome")
+		genomeMap := pickMetric(g.Metrics, "Reads Mapped to Genome", "Mapped to genome", "Reads mapped to probe set")
 		reportLink := ""
 		if monitorURL != "" {
 			var subIDs []string
@@ -616,7 +616,7 @@ func RenderCompletionEmailContent(ncfg *NotifyCfg, batch NotificationBatch, hasA
 			html.EscapeString(meanReads),
 			html.EscapeString(medianGenes),
 			html.EscapeString(validBC),
-			html.EscapeString(txMap),
+			html.EscapeString(genomeMap),
 			html.EscapeString(outsDir),
 			reportLink,
 		)

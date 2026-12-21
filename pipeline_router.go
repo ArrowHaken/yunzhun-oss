@@ -659,16 +659,21 @@ if status == "done" and metrics_rel:
                     for k, v in zip(headers, rows[1]):
                         if k:
                             metrics[k] = v.strip()
-                    for alias, canon in [
-                        ("Estimated number of cell", "Estimated Number of Cells"),
-                        ("Mean reads per cell", "Mean Reads per Cell"),
-                        ("Median genes per cell", "Median Genes per Cell"),
-                        ("cDNA Valid barcodes", "Valid Barcodes"),
-                        ("Sequencing saturation", "Sequencing Saturation"),
-                        ("Reads mapped confidently to transcriptome", "Reads Mapped Confidently to Transcriptome"),
-                    ]:
-                        if alias in metrics and canon not in metrics and metrics[alias]:
-                            metrics[canon] = metrics[alias]
+                for alias, canon in [
+                    ("Estimated number of cell", "Estimated Number of Cells"),
+                    ("Cells", "Estimated Number of Cells"),
+                    ("Mean reads per cell", "Mean Reads per Cell"),
+                    ("Median genes per cell", "Median Genes per Cell"),
+                    ("Valid barcodes", "Valid Barcodes"),
+                    ("cDNA Valid barcodes", "Valid Barcodes"),
+                    ("Sequencing saturation", "Sequencing Saturation"),
+                    ("Reads mapped to genome", "Reads Mapped to Genome"),
+                    ("Mapped to genome", "Reads Mapped to Genome"),
+                    ("Reads mapped confidently to transcriptome", "Reads Mapped Confidently to Transcriptome"),
+                    ("Confidently mapped to transcriptome", "Reads Mapped Confidently to Transcriptome"),
+                ]:
+                    if alias in metrics and canon not in metrics and metrics[alias]:
+                        metrics[canon] = metrics[alias]
         except Exception:
             pass
 deliverables = {}

@@ -296,13 +296,25 @@
 
     let metricsHtml = "";
     if (s.status === "done" && Object.keys(m).length > 0) {
+      const pickCI = (...keys) => {
+        for (const k of keys) {
+          if (m[k]) return m[k];
+        }
+        for (const k of keys) {
+          const kl = k.toLowerCase();
+          for (const [mk, mv] of Object.entries(m)) {
+            if (mk.trim().toLowerCase() === kl && mv) return mv;
+          }
+        }
+        return "";
+      };
       const pick = [
-        ["捕获细胞数", m["Estimated Number of Cells"] || m["Annotated Cells"]],
-        ["平均 Reads/Cell", m["Mean Reads per Cell"] || m["Mean Raw Reads per Cell"]],
-        ["中位基因数/Cell", m["Median Genes per Cell"]],
-        ["有效 Barcode", m["Valid Barcodes"]],
-        ["测序饱和度", m["Sequencing Saturation"]],
-        ["转录组比对率", m["Reads Mapped Confidently to Transcriptome"] || m["Reads Mapped to Transcriptome"]],
+        ["捕获细胞数", pickCI("Estimated Number of Cells", "Estimated number of cell", "Cells", "Annotated Cells")],
+        ["平均 Reads/Cell", pickCI("Mean Reads per Cell", "Mean Raw Reads per Cell")],
+        ["中位基因数/Cell", pickCI("Median Genes per Cell")],
+        ["有效 Barcode", pickCI("Valid Barcodes", "cDNA Valid barcodes")],
+        ["测序饱和度", pickCI("Sequencing Saturation")],
+        ["基因组比对率", pickCI("Reads Mapped to Genome", "Mapped to genome", "Reads mapped to probe set")],
       ].filter((x) => x[1]);
       metricsHtml = `
         <div class="metrics-grid">

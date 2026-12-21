@@ -1343,7 +1343,25 @@ func TestSelfGeneratedNotificationAndHuadaOutsDeliverables(t *testing.T) {
 			"Mean reads per cell":                       "29,597",
 			"Median genes per cell":                     "1,528",
 			"cDNA Valid barcodes":                       "92.68%",
+			"Reads mapped to genome":                    "95.36%",
 			"Reads mapped confidently to transcriptome": "80.51%",
+		},
+	}
+	gMulti := &SampleGroupRecord{
+		GroupKey:   "5GEMX-490",
+		DisplayID:  "AM5CFX490",
+		Platform:   "10x",
+		Pipeline:   pipelineCellRangerMultiV9,
+		TargetNode: "node01",
+		SGEJobID:   "201",
+		ArchiveDir: "/share/home/guests04/results/AM5CFX490",
+		Metadata:   &SampleMetadata{Species: "Homo_sapiens"},
+		Metrics: map[string]string{
+			"Cells":               "17,668",
+			"Mean reads per cell": "14,653",
+			"Median genes per cell": "1,529",
+			"Valid barcodes":      "90.4%",
+			"Mapped to genome":    "91.4%",
 		},
 	}
 	planH, err := BuildPipelinePlan(gHuada, aCfg, "node01", "CMGI1087_run1")
@@ -1363,11 +1381,14 @@ func TestSelfGeneratedNotificationAndHuadaOutsDeliverables(t *testing.T) {
 	_, plainBody, htmlBody := RenderCompletionEmailContent(c.Notify, NotificationBatch{
 		BatchKey: "mail:2857",
 		Tasks:    []*Task{{ID: "t1", Vendor: "haplox", Address: "rayfile://host/dir"}},
-		Groups:   []*SampleGroupRecord{gHuada},
+		Groups:   []*SampleGroupRecord{gHuada, gMulti},
 	}, false, "")
-	for _, want := range []string{"13,304", "29,597", "1,528", "80.51%"} {
+	if strings.Contains(htmlBody, "转录组比对率") || !strings.Contains(htmlBody, "基因组比对率") {
+		t.Fatalf("expected completion email column header switched to 基因组比对率")
+	}
+	for _, want := range []string{"13,304", "29,597", "1,528", "95.36%", "17,668", "14,653", "1,529", "91.4%"} {
 		if !strings.Contains(plainBody, want) || !strings.Contains(htmlBody, want) {
-			t.Fatalf("expected Huada metric %q in completion email, plain=%s", want, plainBody)
+			t.Fatalf("expected metric %q in completion email, plain=%s", want, plainBody)
 		}
 	}
 	if !strings.Contains(htmlBody, "92.68%") {
