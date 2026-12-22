@@ -851,6 +851,11 @@ done
                 "MD5 完整性校验未通过：下载过程中部分文件校验值不一致，请点击「修复后重新下载」重新拉取。",
                 log_tail or raw,
             )
+        if "duplicate target fastq slot" in combined:
+            return (
+                "标准软链重命名防呆拦截：同一交付目录内检测到同一样本与同 Lane 的多份同名 FASTQ（例如相邻补测目录前缀重叠），需核实去重后归并。",
+                log_tail or raw,
+            )
         if "rc=70" in combined or "download failed" in combined:
             first_err = ""
             if log_tail:
@@ -1017,7 +1022,12 @@ done
             elif bool(g.get("has_unknown_code", False)) and shimo_kit:
                 kit_disp = f"外部/特殊建库：石墨登记为「{shimo_kit}」" + (f" ({shimo_client})" if shimo_client else "")
             reason_disp = g.get("blocked_reason") or g.get("error") or ""
-            if st == "blocked" and bool(g.get("has_unknown_code", False)) and shimo_kit and not reason_disp:
+            if "lacks an absolute custom_feature_ref CSV" in reason_disp:
+                reason_disp = (
+                    f"该样本含 5' 蛋白/Hashtag 标签文库（石墨登记：{shimo_kit or '5端+蛋白/标签'}），"
+                    "为防跑错抗体或客户自定义标签序列，等待生信在石墨补充/确认标签参考表 (feature_ref.csv) 后自动合并计算"
+                )
+            elif st == "blocked" and bool(g.get("has_unknown_code", False)) and shimo_kit and not reason_disp:
                 reason_disp = f"石墨《外部文库送测记录》登记为「{shimo_kit}」，等待《Flex混样明细》补充子样本与探针对应关系"
 
             metrics_map = g.get("metrics") or {}
@@ -1575,7 +1585,7 @@ def make_handler(static_dir: Path, app_id: str, collector: TelemetryCollector):
 
         def _fetch_viewer_identity(self) -> dict:
             req = urllib.request.Request(
-                f"https://monitor.example.com/_gateway/me?app={urllib.parse.quote(app_id)}",
+                f"https://artifact.catsco.cc/_gateway/me?app={urllib.parse.quote(app_id)}",
                 headers={
                     "cookie": self.headers.get("cookie", ""),
                     "authorization": self.headers.get("authorization", ""),

@@ -341,6 +341,7 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 	case t.Vendor == "novogene" || t.Vendor == "jiema":
 		download = "sh " + shellQuote(s.RunScript) + " " + shellQuote(configName)
 	case t.Vendor == "xingyuan":
+		obsPrefix := strings.TrimRight(address, "/") + "/"
 		epFlag := ""
 		obsEP := strings.TrimSpace(s.ObsEndpoint)
 		if t.Creds != nil && strings.TrimSpace(t.Creds.OBSEndpoint) != "" {
@@ -351,9 +352,9 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 		}
 		if s.UseMailCredentials && t.Creds != nil && t.Creds.OBSAccessKey != "" && t.Creds.OBSSecretKey != "" {
 			fmt.Fprintf(&job, "obs_ak=%s\nobs_sk=%s\n", shellQuote(t.Creds.OBSAccessKey), shellQuote(t.Creds.OBSSecretKey))
-			download = remotePath(s.Obsutil) + " cp -r " + shellQuote(address) + " ./ -f" + epFlag + " -i \"$obs_ak\" -k \"$obs_sk\""
+			download = remotePath(s.Obsutil) + " cp -r " + shellQuote(obsPrefix) + " ./ -f" + epFlag + " -i \"$obs_ak\" -k \"$obs_sk\""
 		} else {
-			download = remotePath(s.Obsutil) + " cp -r " + shellQuote(address) + " ./ -f" + epFlag
+			download = remotePath(s.Obsutil) + " cp -r " + shellQuote(obsPrefix) + " ./ -f" + epFlag
 		}
 	case t.Vendor == "haplox":
 		if t.Creds == nil || t.Creds.RayHost == "" || t.Creds.RayPort == 0 || t.Creds.RayUser == "" || t.Creds.RayPassword == "" || t.Creds.RayRemoteDir == "" {

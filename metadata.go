@@ -68,7 +68,7 @@ var defaultYunzhunGenomeRefs = map[string]GenomeRefs{
 	"Homo_sapiens": {
 		GEX:          "/share/database/genome/Homo_sapiens/transcriptome/10x/refdata-gex-GRCh38-2020-A",
 		VDJ:          "/share/database/genome/Homo_sapiens/vdj/refdata-cellranger-vdj-GRCh38-alts-ensembl-5.0.0",
-		ATAC:         "/share/database/genome/Homo_sapiens/atac/refdata-cellranger-arc-GRCh38-2020-A-2.0.0",
+		ATAC:         "/share/database/genome/Homo_sapiens/atac/10x/refdata-cellranger-arc-GRCh38-2020-A-2.0.0",
 		Multiome:     "/share/database/genome/Homo_sapiens/gex-atac/10x/refdata-cellranger-arc-GRCh38-2020-A-2.0.0",
 		HuadaRNA:     "/share/database/genome/Homo_sapiens/transcriptome/huada/gencode.v32",
 		FlexProbeSet: "/share/apps/10x/cellranger-9.0.1/probe_sets/Chromium_Human_Transcriptome_Probe_Set_v1.0.1_GRCh38-2020-A.csv",
@@ -76,7 +76,7 @@ var defaultYunzhunGenomeRefs = map[string]GenomeRefs{
 	"Mus_musculus": {
 		GEX:          "/share/database/genome/Mus_musculus/transcriptome/10x/refdata-gex-mm10-2020-A",
 		VDJ:          "/share/database/genome/Mus_musculus/vdj/refdata-cellranger-vdj-GRCm38-alts-ensembl-5.0.0",
-		ATAC:         "/share/database/genome/Mus_musculus/atac/refdata-cellranger-arc-mm10-2020-A-2.0.0",
+		ATAC:         "/share/database/genome/Mus_musculus/atac/10x/refdata-cellranger-arc-mm10-2020-A-2.0.0",
 		Multiome:     "/share/database/genome/Mus_musculus/gex-atac/10x/refdata-cellranger-arc-mm10-2020-A-2.0.0",
 		HuadaRNA:     "/share/database/genome/Mus_musculus/transcriptome/huada/gencode.vM23",
 		FlexProbeSet: "/share/apps/10x/cellranger-9.0.1/probe_sets/Chromium_Mouse_Transcriptome_Probe_Set_v1.0.1_mm10-2020-A.csv",

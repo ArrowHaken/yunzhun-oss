@@ -661,19 +661,32 @@ if status == "done" and metrics_rel:
                             metrics[k] = v.strip()
                 for alias, canon in [
                     ("Estimated number of cell", "Estimated Number of Cells"),
+                    ("Estimated number of cells", "Estimated Number of Cells"),
                     ("Cells", "Estimated Number of Cells"),
                     ("Mean reads per cell", "Mean Reads per Cell"),
+                    ("Mean raw read pairs per cell", "Mean Reads per Cell"),
                     ("Median genes per cell", "Median Genes per Cell"),
+                    ("Median high-quality fragments per cell", "Median Genes per Cell"),
                     ("Valid barcodes", "Valid Barcodes"),
                     ("cDNA Valid barcodes", "Valid Barcodes"),
                     ("Sequencing saturation", "Sequencing Saturation"),
                     ("Reads mapped to genome", "Reads Mapped to Genome"),
                     ("Mapped to genome", "Reads Mapped to Genome"),
+                    ("Confidently mapped read pairs", "Reads Mapped to Genome"),
                     ("Reads mapped confidently to transcriptome", "Reads Mapped Confidently to Transcriptome"),
                     ("Confidently mapped to transcriptome", "Reads Mapped Confidently to Transcriptome"),
                 ]:
                     if alias in metrics and canon not in metrics and metrics[alias]:
                         metrics[canon] = metrics[alias]
+                for pct_key in ("Valid Barcodes", "Sequencing Saturation", "Reads Mapped to Genome"):
+                    raw_v = metrics.get(pct_key, "").strip()
+                    if raw_v and "%" not in raw_v and raw_v.lower() != "nan":
+                        try:
+                            fv = float(raw_v)
+                            if 0.0 <= fv <= 1.0:
+                                metrics[pct_key] = f"{fv * 100:.1f}%"
+                        except Exception:
+                            pass
         except Exception:
             pass
 deliverables = {}
@@ -683,8 +696,8 @@ if status == "done":
     candidates = [
         ("outs_dir", [os.environ["OUTPUT_SUBDIR"]]),
         ("web_summary", ["outs/web_summary.html"] + ([huada_report] if huada_report else []) + ([os.path.join(per_sample, "web_summary.html")] if per_sample else [])),
-        ("filtered_matrix", ["outs/filtered_feature_bc_matrix", "outs/filter_matrix"] + ([os.path.join(per_sample, "count/sample_filtered_feature_bc_matrix")] if per_sample else [])),
-        ("bam", ["outs/possorted_genome_bam.bam", "outs/anno_decon_sorted.bam"] + ([os.path.join(per_sample, "count/sample_alignments.bam")] if per_sample else [])),
+        ("filtered_matrix", ["outs/filtered_feature_bc_matrix", "outs/filtered_peak_bc_matrix", "outs/filter_matrix"] + ([os.path.join(per_sample, "count/sample_filtered_feature_bc_matrix")] if per_sample else [])),
+        ("bam", ["outs/possorted_genome_bam.bam", "outs/possorted_bam.bam", "outs/anno_decon_sorted.bam"] + ([os.path.join(per_sample, "count/sample_alignments.bam")] if per_sample else [])),
         ("metrics_csv", [metrics_rel] if metrics_rel else []),
     ]
     for name, rels in candidates:
