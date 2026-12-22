@@ -414,6 +414,8 @@ func speciesDisplayCN(sp string) string {
 		return "小鼠 (mm10)"
 	case "Rattus_norvegicus":
 		return "大鼠 (Rattus_norvegicus)"
+	case "Danio_rerio":
+		return "斑马鱼 (GRCz11.115)"
 	default:
 		if strings.TrimSpace(sp) == "" {
 			return "—"

@@ -249,6 +249,20 @@ def species_display(sp: str, family: str = "") -> dict:
             "genome": "10x大鼠待确认 (Rn6 / mRatBN7.2)",
             "supported": False,
         }
+    if low in ("danio_rerio", "daniorerio", "zebrafish", "斑马鱼", "grcz11", "grcz11.115", "grcz11_115"):
+        if not is_huada:
+            return {
+                "code": "Danio_rerio",
+                "label": "斑马鱼 (Danio rerio)",
+                "genome": "Danio_rerio/transcriptome/GRCz11.115",
+                "supported": True,
+            }
+        return {
+            "code": "Danio_rerio",
+            "label": "斑马鱼 (Danio rerio)",
+            "genome": "华大斑马鱼待确认",
+            "supported": False,
+        }
     if not low:
         return {"code": "", "label": "待关联物种", "genome": "待台账同步或指定", "supported": False}
     return {"code": s, "label": f"{s} (待对齐基因组)", "genome": "需与生信确认参考基因组路径", "supported": False}
@@ -264,6 +278,7 @@ def aligned_species_options(family: str) -> list:
     return [
         {"code": "Homo_sapiens", "label": "人类 (GRCh38)", "short": "人类", "btn_cls": "btn-primary"},
         {"code": "Mus_musculus", "label": "小鼠 (mm10)", "short": "小鼠", "btn_cls": "btn-ok"},
+        {"code": "Danio_rerio", "label": "斑马鱼 (GRCz11.115)", "short": "斑马鱼", "btn_cls": "btn-warn"},
     ]
 
 
@@ -352,10 +367,12 @@ class TelemetryCollector:
             raise ValueError("样本编号格式不合法")
         hint = infer_sample_hint(sid)
         sp_info = species_display(species, hint["family"])
-        if sp_info["code"] not in ("Homo_sapiens", "Mus_musculus", "Rattus_norvegicus") or not sp_info["supported"]:
+        if sp_info["code"] not in ("Homo_sapiens", "Mus_musculus", "Rattus_norvegicus", "Danio_rerio") or not sp_info["supported"]:
             if sp_info["code"] == "Rattus_norvegicus":
                 raise ValueError("10x 平台大鼠参考基因组尚未与生信确认（集群存在 Rn6 与 mRatBN7.2 两版），当前仅华大平台已启用大鼠自动分析")
-            raise ValueError("当前仅支持指定已与云准对齐参考基因组的物种（10x: 人类/小鼠；华大: 人类/小鼠/大鼠）")
+            if sp_info["code"] == "Danio_rerio":
+                raise ValueError("华大平台斑马鱼参考基因组尚未配置，当前仅 10x 平台已启用斑马鱼 (GRCz11.115) 自动分析")
+            raise ValueError("当前仅支持指定已与云准对齐参考基因组的物种（10x: 人类/小鼠/斑马鱼；华大: 人类/小鼠/大鼠）")
 
         meta_path = self.base_dir / "sample_metadata.yaml"
         existing = parse_simple_sample_metadata(meta_path)
@@ -989,8 +1006,9 @@ done
             vendor = t.get("vendor", "")
             status = t.get("status", "pending")
             manual_ignored = bool(t.get("manual_ignored", False))
-            prog = remote.get("dl_progress", {}).get(vendor, {})
-            md5_info = remote.get("md5_logs", {}).get(vendor, {})
+            has_started_dl = bool(t.get("output_dir")) or int(t.get("attempts") or 0) > 0
+            prog = remote.get("dl_progress", {}).get(vendor, {}) if (status == "running" or (has_started_dl and status == "failed")) else {}
+            md5_info = remote.get("md5_logs", {}).get(vendor, {}) if (status == "running" or (has_started_dl and status in ("done", "failed"))) else {}
 
             phase_a_stage = "queued"
             if manual_ignored:

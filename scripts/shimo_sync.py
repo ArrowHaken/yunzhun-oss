@@ -68,6 +68,7 @@ FEATURE_REF_SHEETS = [
 HUMAN_TOKENS = {"人", "人类", "human", "homo_sapiens", "homo sapiens", "grch38", "hg38", "hsapiens"}
 MOUSE_TOKENS = {"鼠", "小鼠", "mouse", "mus_musculus", "mus musculus", "mm10", "grcm38", "mmusculus"}
 RAT_TOKENS = {"大鼠", "rat", "rattus_norvegicus", "rattus norvegicus", "rn6", "rn7", "mratbn7", "mratbn7.2"}
+ZEBRAFISH_TOKENS = {"斑马鱼", "zebrafish", "danio_rerio", "danio rerio", "daniorerio", "grcz11", "grcz11.115", "grcz11_115"}
 
 ID_HEADERS = {"测序标号", "测序编号", "文库编号", "文库名称", "样本编号", "样品编号", "sample_id", "sampleid", "sample"}
 SPECIES_HEADERS = {"物种名称", "物种", "样本物种", "species"}
@@ -136,6 +137,8 @@ def canonical_species(raw: str) -> str:
         return "小鼠"
     if t in RAT_TOKENS or (raw or "").strip() in RAT_TOKENS:
         return "大鼠"
+    if t in ZEBRAFISH_TOKENS or (raw or "").strip() in ZEBRAFISH_TOKENS:
+        return "斑马鱼"
     return ""
 
 
@@ -1096,6 +1099,14 @@ def lookup_samples_in_shimo(
                                 "query_token": primary_tok,
                                 "raw_species": best["raw_species"] or "大鼠",
                                 "reason": f"石墨《{best['sheet']}》({best['cell']}) 中 {primary_tok} 物种填为「大鼠」，10x 平台大鼠参考基因组待与生信确认（集群同时存在 Rn6 与 mRatBN7.2 两版），已安全暂停",
+                                "matches": matched_records,
+                            }
+                        elif best["canon_species"] == "斑马鱼" and is_huada_sample_record(primary_tok, raw_id, best):
+                            outcome = {
+                                "status": "unsupported_species",
+                                "query_token": primary_tok,
+                                "raw_species": best["raw_species"] or "斑马鱼",
+                                "reason": f"石墨《{best['sheet']}》({best['cell']}) 中 {primary_tok} 物种填为「斑马鱼」，华大平台斑马鱼参考基因组尚未配置，已安全暂停",
                                 "matches": matched_records,
                             }
                         else:

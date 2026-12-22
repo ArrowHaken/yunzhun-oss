@@ -99,6 +99,11 @@ var defaultYunzhunGenomeRefs = map[string]GenomeRefs{
 		// 10x rat (Rn6 vs mRatBN7.2) intentionally omitted until needed so 10x rat fails closed for confirmation.
 		HuadaRNA: "/share/database/genome/Rattus_norvegicus/transcriptome/huada",
 	},
+	"Danio_rerio": {
+		// Confirmed by Lin老师 (2026-12-22): GRCz11.115 under /share/database/genome/Danio_rerio/transcriptome/GRCz11.115.
+		GEX:  "/share/database/genome/Danio_rerio/transcriptome/GRCz11.115",
+		ATAC: "/share/database/genome/Danio_rerio/ATAC/GRCz11_115",
+	},
 }
 
 // NormalizeSpecies canonicalizes common Chinese/English/assembly species names to cluster directory keys.
@@ -115,7 +120,7 @@ func NormalizeSpecies(raw string) string {
 		return "Mus_musculus"
 	case "大鼠", "rat", "rattus_norvegicus", "rn6", "rn7", "mratbn7", "mratbn7.2":
 		return "Rattus_norvegicus"
-	case "斑马鱼", "zebrafish", "danio_rerio":
+	case "斑马鱼", "zebrafish", "danio_rerio", "daniorerio", "grcz11", "grcz11.115", "grcz11_115":
 		return "Danio_rerio"
 	case "猪", "pig", "sus_scrofa":
 		return "Sus_scrofa"

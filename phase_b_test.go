@@ -1453,6 +1453,38 @@ func TestHuadaRatSupportedAnd10xRatFailsClosed(t *testing.T) {
 	if _, err := BuildPipelinePlan(g10xRat, aCfg, "node01", "AM3HX999_run1"); err == nil {
 		t.Fatal("expected 10x Rat BuildPipelinePlan to fail closed")
 	}
+
+	// Zebrafish (Danio_rerio): 10x GEX routes to GRCz11.115 while Huada fails closed.
+	g10xZebrafish := &SampleGroupRecord{
+		GroupKey:  "3GEMX-652",
+		DisplayID: "AM3HX652",
+		Platform:  "10x",
+		IsGEMX:    true,
+		Libraries: map[string]*LibraryDelivery{
+			"gex": {SampleID: "AM3HX652", Role: "gex", FastqDirs: []string{"/share/raw/AM3HX652"}},
+		},
+		Metadata: &SampleMetadata{Species: "斑马鱼"},
+	}
+	planZf, err := BuildPipelinePlan(g10xZebrafish, aCfg, "node01", "AM3HX652_run1")
+	if err != nil {
+		t.Fatalf("BuildPipelinePlan for 10x Zebrafish failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(planZf.CommandArgs, " "), "/share/database/genome/Danio_rerio/transcriptome/GRCz11.115") {
+		t.Fatalf("expected GRCz11.115 transcriptome in 10x Zebrafish command, got: %v", planZf.CommandArgs)
+	}
+	gHuadaZf := &SampleGroupRecord{
+		GroupKey:  "HUADA-9999",
+		DisplayID: "CMGI9999",
+		Platform:  "huada",
+		Libraries: map[string]*LibraryDelivery{
+			"huada_cdna":  {SampleID: "CMGI9999", Role: "huada_cdna", FastqDirs: []string{"/share/raw/CMGI9999"}, R1Files: []string{"/share/raw/CMGI9999/R1.fq.gz"}, R2Files: []string{"/share/raw/CMGI9999/R2.fq.gz"}},
+			"huada_oligo": {SampleID: "OMGI9999", Role: "huada_oligo", FastqDirs: []string{"/share/raw/OMGI9999"}, R1Files: []string{"/share/raw/OMGI9999/R1.fq.gz"}, R2Files: []string{"/share/raw/OMGI9999/R2.fq.gz"}},
+		},
+		Metadata: &SampleMetadata{Species: "斑马鱼"},
+	}
+	if _, err := BuildPipelinePlan(gHuadaZf, aCfg, "node01", "CMGI9999_run1"); err == nil {
+		t.Fatal("expected Huada Zebrafish BuildPipelinePlan to fail closed")
+	}
 }
 
 func TestShimoFeatureRefSheetAndDynamicFeatureRefCSV(t *testing.T) {
