@@ -31,26 +31,39 @@ type FlexSubSample struct {
 	ProbeBarcodeIDs string `yaml:"probe_barcode_ids,omitempty" json:"probe_barcode_ids,omitempty"`
 }
 
+// FeatureRefItem maps one antibody or hashtag entry from Shimo 《抗体标签或蛋白信息》
+// (测序标号 | 抗体/标签名称 | Barcode序列 | pattern（选填） | 物种) to a 10x feature_ref.csv row.
+type FeatureRefItem struct {
+	ID           string `yaml:"id,omitempty" json:"id,omitempty"`
+	Name         string `yaml:"name,omitempty" json:"name,omitempty"`
+	OriginalName string `yaml:"original_name,omitempty" json:"original_name,omitempty"`
+	Read         string `yaml:"read,omitempty" json:"read,omitempty"`
+	Pattern      string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
+	Sequence     string `yaml:"sequence,omitempty" json:"sequence,omitempty"`
+	FeatureType  string `yaml:"feature_type,omitempty" json:"feature_type,omitempty"`
+}
+
 // SampleMetadata holds biological and project context needed to dispatch standard bioinfo pipelines.
 // In Phase B this can be supplied by a local YAML/JSON file and/or Zhonghui's yunzhun-light-oa API.
 type SampleMetadata struct {
-	SampleID            string          `yaml:"sample_id,omitempty" json:"sample_id,omitempty"`
-	OANormalizedID      string          `yaml:"oa_normalized_id,omitempty" json:"oa_normalized_id,omitempty"`
-	Species             string          `yaml:"species,omitempty" json:"species,omitempty"`
-	KitType             string          `yaml:"kit_type,omitempty" json:"kit_type,omitempty"`
-	ExpectedRoles       []string        `yaml:"expected_roles,omitempty" json:"expected_roles,omitempty"`
-	Grade               string          `yaml:"grade,omitempty" json:"grade,omitempty"`
-	ForceCells          int             `yaml:"force_cells,omitempty" json:"force_cells,omitempty"`
-	OrderID             string          `yaml:"order_id,omitempty" json:"order_id,omitempty"`
-	ClientName          string          `yaml:"client_name,omitempty" json:"client_name,omitempty"`
-	SampleName          string          `yaml:"sample_name,omitempty" json:"sample_name,omitempty"`
-	PipelineOverride    string          `yaml:"pipeline_override,omitempty" json:"pipeline_override,omitempty"`
-	CustomTranscriptome string          `yaml:"custom_transcriptome,omitempty" json:"custom_transcriptome,omitempty"`
-	CustomVDJRef        string          `yaml:"custom_vdj_ref,omitempty" json:"custom_vdj_ref,omitempty"`
-	CustomFeatureRef    string          `yaml:"custom_feature_ref,omitempty" json:"custom_feature_ref,omitempty"`
-	CustomProbeSet      string          `yaml:"custom_probe_set,omitempty" json:"custom_probe_set,omitempty"`
-	FlexSamples         []FlexSubSample `yaml:"flex_samples,omitempty" json:"flex_samples,omitempty"`
-	Source              string          `yaml:"source,omitempty" json:"source,omitempty"`
+	SampleID            string           `yaml:"sample_id,omitempty" json:"sample_id,omitempty"`
+	OANormalizedID      string           `yaml:"oa_normalized_id,omitempty" json:"oa_normalized_id,omitempty"`
+	Species             string           `yaml:"species,omitempty" json:"species,omitempty"`
+	KitType             string           `yaml:"kit_type,omitempty" json:"kit_type,omitempty"`
+	ExpectedRoles       []string         `yaml:"expected_roles,omitempty" json:"expected_roles,omitempty"`
+	Grade               string           `yaml:"grade,omitempty" json:"grade,omitempty"`
+	ForceCells          int              `yaml:"force_cells,omitempty" json:"force_cells,omitempty"`
+	OrderID             string           `yaml:"order_id,omitempty" json:"order_id,omitempty"`
+	ClientName          string           `yaml:"client_name,omitempty" json:"client_name,omitempty"`
+	SampleName          string           `yaml:"sample_name,omitempty" json:"sample_name,omitempty"`
+	PipelineOverride    string           `yaml:"pipeline_override,omitempty" json:"pipeline_override,omitempty"`
+	CustomTranscriptome string           `yaml:"custom_transcriptome,omitempty" json:"custom_transcriptome,omitempty"`
+	CustomVDJRef        string           `yaml:"custom_vdj_ref,omitempty" json:"custom_vdj_ref,omitempty"`
+	CustomFeatureRef    string           `yaml:"custom_feature_ref,omitempty" json:"custom_feature_ref,omitempty"`
+	CustomProbeSet      string           `yaml:"custom_probe_set,omitempty" json:"custom_probe_set,omitempty"`
+	FlexSamples         []FlexSubSample  `yaml:"flex_samples,omitempty" json:"flex_samples,omitempty"`
+	FeatureRefs         []FeatureRefItem `yaml:"feature_refs,omitempty" json:"feature_refs,omitempty"`
+	Source              string           `yaml:"source,omitempty" json:"source,omitempty"`
 }
 
 // GenomeRefs stores reference genome paths per modality for one species.
@@ -574,6 +587,9 @@ func mergeSampleMetadata(dst *SampleMetadata, fallback SampleMetadata) {
 	if len(dst.FlexSamples) == 0 && len(fallback.FlexSamples) > 0 {
 		dst.FlexSamples = append([]FlexSubSample(nil), fallback.FlexSamples...)
 	}
+	if len(dst.FeatureRefs) == 0 && len(fallback.FeatureRefs) > 0 {
+		dst.FeatureRefs = append([]FeatureRefItem(nil), fallback.FeatureRefs...)
+	}
 }
 
 // ShimoTableMetadataProvider loads sample species/project info from Yunzhun's Shimo master
@@ -636,12 +652,22 @@ func (p *ShimoTableMetadataProvider) Lookup(_ context.Context, rawID, oaID strin
 }
 
 func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]string) {
-	idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol := -1, -1, -1, -1, -1, -1, -1
+	idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol, frefCol := -1, -1, -1, -1, -1, -1, -1, -1
 	flexParentCol, flexSubCol, flexProbeCol := -1, -1, -1
+	abCodeCol, abNameCol, abSeqCol, abPatCol, abSpCol := -1, -1, -1, -1, -1
 	inFlexDetailMode := false
+	inFeatureRefMode := false
 
 	for _, row := range rows {
 		if len(row) == 0 {
+			continue
+		}
+		// 0. Check for dedicated 《抗体标签或蛋白信息》 header: "测序标号 | 抗体/标签名称 | Barcode序列 | pattern（选填） | 物种"
+		aCode, aName, aSeq, aPat, aSp := detectShimoFeatureRefHeaderCols(row)
+		if aCode >= 0 && aName >= 0 && aSeq >= 0 {
+			abCodeCol, abNameCol, abSeqCol, abPatCol, abSpCol = aCode, aName, aSeq, aPat, aSp
+			inFeatureRefMode = true
+			inFlexDetailMode = false
 			continue
 		}
 		// 1. Check for dedicated 《Flex混样明细》 header: "样本编号 | 子样本名称(或关联消化样本) | 关联探针(或标签)"
@@ -649,13 +675,43 @@ func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]
 		if fPar >= 0 && fSub >= 0 && fPrb >= 0 {
 			flexParentCol, flexSubCol, flexProbeCol = fPar, fSub, fPrb
 			inFlexDetailMode = true
+			inFeatureRefMode = false
 			continue
 		}
 		// 2. Check for standard project sheet header (supports concatenated multi-tab TSV pastes too).
-		hID, hSp, hCl, hNm, hKt, hRl, hFx := detectShimoHeaderCols(row)
+		hID, hSp, hCl, hNm, hKt, hRl, hFx, hFr := detectShimoHeaderCols(row)
 		if hID >= 0 && hSp >= 0 {
-			idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol = hID, hSp, hCl, hNm, hKt, hRl, hFx
+			idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol, frefCol = hID, hSp, hCl, hNm, hKt, hRl, hFx, hFr
 			inFlexDetailMode = false
+			inFeatureRefMode = false
+			continue
+		}
+
+		if inFeatureRefMode {
+			var sampleCode, tagName, rawSeq, rawPat, rawSp string
+			if abCodeCol < len(row) {
+				sampleCode = strings.TrimSpace(row[abCodeCol])
+			}
+			if abNameCol < len(row) {
+				tagName = strings.TrimSpace(row[abNameCol])
+			}
+			if abSeqCol < len(row) {
+				rawSeq = strings.TrimSpace(row[abSeqCol])
+			}
+			if abPatCol >= 0 && abPatCol < len(row) {
+				rawPat = strings.TrimSpace(row[abPatCol])
+			}
+			if abSpCol >= 0 && abSpCol < len(row) {
+				rawSp = strings.TrimSpace(row[abSpCol])
+			}
+			if sampleCode == "" || tagName == "" || rawSeq == "" {
+				continue
+			}
+			p.appendFeatureRefDetailRow(sampleCode, sheetName, NormalizeSpecies(rawSp), FeatureRefItem{
+				OriginalName: tagName,
+				Pattern:      rawPat,
+				Sequence:     rawSeq,
+			})
 			continue
 		}
 
@@ -690,7 +746,7 @@ func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]
 			continue
 		}
 
-		var rawCode, rawSpecies, client, sampleName, kit, rawRoles, rawFlex string
+		var rawCode, rawSpecies, client, sampleName, kit, rawRoles, rawFlex, rawFref string
 		if idCol >= 0 && speciesCol >= 0 {
 			if idCol < len(row) {
 				rawCode = strings.TrimSpace(row[idCol])
@@ -713,6 +769,9 @@ func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]
 			if flexCol >= 0 && flexCol < len(row) {
 				rawFlex = strings.TrimSpace(row[flexCol])
 			}
+			if frefCol >= 0 && frefCol < len(row) {
+				rawFref = strings.TrimSpace(row[frefCol])
+			}
 		} else {
 			// Headerless paste fallback: e.g. "FX486\t小鼠" or full Shimo row without copied header.
 			rawCode, rawSpecies = guessShimoCodeAndSpecies(row)
@@ -727,6 +786,10 @@ func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]
 			expectedRoles = inferExpectedRolesFromShimoKitType(kit)
 		}
 		flexSamples, _ := ParseCompactFlexSamplesSpec(rawFlex)
+		featureRefs, _ := ParseCompactFeatureRefsSpec(rawFref)
+		if len(featureRefs) > 0 {
+			expectedRoles = mergeUniqueSortedRoles(expectedRoles, []string{"gex", "protein"})
+		}
 		pipeOverride := ""
 		if len(flexSamples) > 0 {
 			pipeOverride = pipelineCellRangerFlexV9
@@ -740,6 +803,7 @@ func (p *ShimoTableMetadataProvider) ingestTableRows(sheetName string, rows [][]
 			SampleName:       sampleName,
 			PipelineOverride: pipeOverride,
 			FlexSamples:      flexSamples,
+			FeatureRefs:      featureRefs,
 			Source:           "shimo:" + sheetName,
 		}
 		p.storeEntry(rawCode, meta)
@@ -773,6 +837,46 @@ func (p *ShimoTableMetadataProvider) appendFlexDetailRow(code, sheetName, inferr
 		}
 	}
 	p.byKey[key] = prev
+}
+
+func (p *ShimoTableMetadataProvider) appendFeatureRefDetailRow(code, sheetName, normSpecies string, item FeatureRefItem) {
+	rawKey := strings.ToUpper(strings.TrimSpace(code))
+	if rawKey == "" {
+		return
+	}
+	normSingle, err := NormalizeAndValidateFeatureRefs([]FeatureRefItem{item})
+	if err != nil || len(normSingle) == 0 {
+		return
+	}
+	keys := []string{rawKey}
+	if info, ok := ParseSampleCode(code); ok {
+		for _, extra := range []string{strings.ToUpper(info.OANormalizedID), strings.ToUpper(info.ShimoBaseID())} {
+			if extra != "" && extra != rawKey {
+				keys = append(keys, extra)
+			}
+		}
+	}
+	for _, k := range keys {
+		prev, exists := p.byKey[k]
+		if !exists {
+			prev = SampleMetadata{
+				SampleID:      strings.TrimSpace(code),
+				Species:       normSpecies,
+				ExpectedRoles: []string{"gex", "protein"},
+				Source:        "shimo:" + sheetName,
+			}
+		} else {
+			if prev.Species == "" && normSpecies != "" {
+				prev.Species = normSpecies
+			}
+			prev.ExpectedRoles = mergeUniqueSortedRoles(prev.ExpectedRoles, []string{"gex", "protein"})
+		}
+		combined := append(append([]FeatureRefItem(nil), prev.FeatureRefs...), normSingle[0])
+		if normAll, err := NormalizeAndValidateFeatureRefs(combined); err == nil {
+			prev.FeatureRefs = normAll
+			p.byKey[k] = prev
+		}
+	}
 }
 
 func (p *ShimoTableMetadataProvider) storeEntry(code string, meta SampleMetadata) {
@@ -810,6 +914,9 @@ func (p *ShimoTableMetadataProvider) storeEntry(code string, meta SampleMetadata
 			}
 			if len(merged.FlexSamples) == 0 && len(prev.FlexSamples) > 0 {
 				merged.FlexSamples = append([]FlexSubSample(nil), prev.FlexSamples...)
+			}
+			if len(merged.FeatureRefs) == 0 && len(prev.FeatureRefs) > 0 {
+				merged.FeatureRefs = append([]FeatureRefItem(nil), prev.FeatureRefs...)
 			}
 			if merged.PipelineOverride == "" && prev.PipelineOverride != "" {
 				merged.PipelineOverride = prev.PipelineOverride
@@ -900,8 +1007,8 @@ func mergeUniqueSortedRoles(a, b []string) []string {
 	return out
 }
 
-func detectShimoHeaderCols(row []string) (idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol int) {
-	idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol = -1, -1, -1, -1, -1, -1, -1
+func detectShimoHeaderCols(row []string) (idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol, frefCol int) {
+	idCol, speciesCol, clientCol, nameCol, kitCol, rolesCol, flexCol, frefCol = -1, -1, -1, -1, -1, -1, -1, -1
 	for i, cell := range row {
 		h := strings.ToLower(strings.TrimSpace(cell))
 		switch h {
@@ -932,6 +1039,40 @@ func detectShimoHeaderCols(row []string) (idCol, speciesCol, clientCol, nameCol,
 		case "flex子样本", "flex混样明细", "flex_samples":
 			if flexCol < 0 {
 				flexCol = i
+			}
+		case "蛋白标签明细", "抗体标签或蛋白信息", "抗体标签", "feature_refs":
+			if frefCol < 0 {
+				frefCol = i
+			}
+		}
+	}
+	return
+}
+
+func detectShimoFeatureRefHeaderCols(row []string) (codeCol, nameCol, seqCol, patCol, spCol int) {
+	codeCol, nameCol, seqCol, patCol, spCol = -1, -1, -1, -1, -1
+	for i, cell := range row {
+		h := strings.ToLower(strings.TrimSpace(cell))
+		switch {
+		case h == "测序标号" || h == "测序编号" || h == "文库编号" || h == "样本编号" || h == "样品编号":
+			if codeCol < 0 {
+				codeCol = i
+			}
+		case h == "抗体/标签名称" || h == "抗体名称" || h == "标签名称" || h == "蛋白名称" || h == "抗体或标签名称" || h == "feature_name":
+			if nameCol < 0 {
+				nameCol = i
+			}
+		case h == "barcode序列" || h == "barcode" || h == "barcode sequence" || h == "sequence" || h == "标签序列":
+			if seqCol < 0 {
+				seqCol = i
+			}
+		case strings.HasPrefix(h, "pattern") || h == "模式":
+			if patCol < 0 {
+				patCol = i
+			}
+		case h == "物种" || h == "物种名称" || h == "样本物种" || h == "species":
+			if spCol < 0 {
+				spCol = i
 			}
 		}
 	}
@@ -1140,6 +1281,202 @@ func ParseCompactFlexSamplesSpec(spec string) ([]FlexSubSample, error) {
 		return nil, nil
 	}
 	return NormalizeAndValidateFlexSamples(rawItems)
+}
+
+var (
+	featureRefSafeTokenRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	featureRefSeqRe       = regexp.MustCompile(`^[ACGT]{6,64}$`)
+	featureRefPatternRe   = regexp.MustCompile(`^[ACGTNB53P()^$]+$`)
+	totalSeqAPatternHint  = regexp.MustCompile(`(?i)(?:totalseq[^A-Za-z0-9]*a(?:\d|\b|[_-])|(?:\b|[_-])total[_-]?a\b)`)
+)
+
+// SanitizeFeatureRefID converts human-entered antibody/hashtag names (such as
+// "TotalSeq™-B0301 anti-mouse Hashtag 1") into Cell Ranger MULTI_PREFLIGHT compliant
+// pure-ASCII feature IDs ("TotalSeq-B0301_anti-mouse_Hashtag_1") with no ™/®/whitespace/commas/slashes.
+func SanitizeFeatureRefID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\u2122' || r == '\u00ae' || r == '\u00a9': // strip ™ ® © cleanly
+			continue
+		case r >= '\u2460' && r <= '\u2473':
+			fmt.Fprintf(&b, "%d_", int(r-'\u2460')+1)
+		case r >= '０' && r <= '９':
+			b.WriteRune('0' + (r - '０'))
+		case r >= 'Ａ' && r <= 'Ｚ':
+			b.WriteRune('A' + (r - 'Ａ'))
+		case r >= 'ａ' && r <= 'ｚ':
+			b.WriteRune('a' + (r - 'ａ'))
+		case r == '－' || r == '–' || r == '—':
+			b.WriteByte('-')
+		case (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	cleaned := featureRefSafeTokenRe.ReplaceAllString(b.String(), "_")
+	cleaned = flexMultiUnderscore.ReplaceAllString(cleaned, "_")
+	cleaned = strings.Trim(cleaned, "_.")
+	if len(cleaned) > 80 {
+		cleaned = strings.Trim(cleaned[:80], "_.")
+	}
+	return cleaned
+}
+
+// DefaultFeatureRefPattern returns the 10x Feature Barcode pattern when Shimo's optional "pattern（选填）" cell is blank:
+//   - BioLegend TotalSeq-A explicitly named -> "5P(BC)"
+//   - BioLegend TotalSeq-B (3'), TotalSeq-C (5'), and standard Yunzhun Hashtag/CITE-seq -> "5PNNNNNNNNNN(BC)"
+func DefaultFeatureRefPattern(name string) string {
+	if totalSeqAPatternHint.MatchString(name) {
+		return "5P(BC)"
+	}
+	return "5PNNNNNNNNNN(BC)"
+}
+
+// NormalizeAndValidateFeatureRefs validates and sanitizes feature_ref rows, failing closed on invalid DNA sequences,
+// malformed patterns, duplicate IDs with conflicting sequences, or duplicate barcodes assigned to distinct antibodies.
+func NormalizeAndValidateFeatureRefs(items []FeatureRefItem) ([]FeatureRefItem, error) {
+	if len(items) == 0 {
+		return nil, errors.New("feature_refs is empty")
+	}
+	usedIDs := map[string]string{}
+	usedSeqPat := map[string]string{}
+	out := make([]FeatureRefItem, 0, len(items))
+	for idx, it := range items {
+		orig := strings.TrimSpace(it.OriginalName)
+		idSeed := strings.TrimSpace(it.ID)
+		nameSeed := strings.TrimSpace(it.Name)
+		if orig == "" {
+			if nameSeed != "" {
+				orig = nameSeed
+			} else {
+				orig = idSeed
+			}
+		}
+		if idSeed == "" {
+			idSeed = orig
+		}
+		if nameSeed == "" {
+			nameSeed = orig
+		}
+		cleanID := SanitizeFeatureRefID(idSeed)
+		cleanName := SanitizeFeatureRefID(nameSeed)
+		if cleanID == "" {
+			return nil, fmt.Errorf("feature_ref #%d (%q) becomes empty after ASCII sanitization", idx+1, orig)
+		}
+		if cleanName == "" {
+			cleanName = cleanID
+		}
+		seq := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(it.Sequence), " ", ""))
+		if !featureRefSeqRe.MatchString(seq) {
+			return nil, fmt.Errorf("feature_ref %q has invalid DNA barcode sequence %q (expected 6-64 A/C/G/T bases)", orig, it.Sequence)
+		}
+		readTag := strings.ToUpper(strings.TrimSpace(it.Read))
+		if readTag == "" {
+			readTag = "R2"
+		}
+		if readTag != "R1" && readTag != "R2" {
+			return nil, fmt.Errorf("feature_ref %q has invalid read %q (expected R1 or R2)", orig, it.Read)
+		}
+		pat := strings.TrimSpace(it.Pattern)
+		if pat == "" {
+			pat = DefaultFeatureRefPattern(orig)
+		}
+		if !strings.Contains(pat, "(BC)") || !featureRefPatternRe.MatchString(pat) {
+			return nil, fmt.Errorf("feature_ref %q has invalid pattern %q (must contain '(BC)' using A/C/G/T/N/5P/3P/^/$)", orig, pat)
+		}
+		ftype := strings.TrimSpace(it.FeatureType)
+		if ftype == "" {
+			ftype = "Antibody Capture"
+		}
+		switch ftype {
+		case "Antibody Capture", "CRISPR Guide Capture", "Antigen Capture", "Custom":
+		default:
+			return nil, fmt.Errorf("feature_ref %q has unsupported feature_type %q", orig, ftype)
+		}
+
+		idKey := strings.ToLower(cleanID)
+		sig := readTag + "|" + pat + "|" + seq + "|" + ftype
+		if prevSig, dup := usedIDs[idKey]; dup {
+			if prevSig == sig {
+				continue
+			}
+			return nil, fmt.Errorf("duplicate feature_ref id %q with conflicting barcode definitions (%s vs %s)", cleanID, prevSig, sig)
+		}
+		if prevID, dup := usedSeqPat[sig]; dup {
+			return nil, fmt.Errorf("duplicate barcode sequence %s (%s) assigned to both %q and %q", seq, pat, prevID, cleanID)
+		}
+		usedIDs[idKey] = sig
+		usedSeqPat[sig] = cleanID
+		out = append(out, FeatureRefItem{
+			ID:           cleanID,
+			Name:         cleanName,
+			OriginalName: orig,
+			Read:         readTag,
+			Pattern:      pat,
+			Sequence:     seq,
+			FeatureType:  ftype,
+		})
+	}
+	return out, nil
+}
+
+// ParseCompactFeatureRefsSpec parses semicolon-delimited specs stored in shimo_species.tsv col 9,
+// e.g. "TotalSeq™-B0301 anti-mouse Hashtag 1:ACCCACCAGTAAGAC;CD27_TotalA:CAAGGTATGTCACTG:5P(BC)".
+func ParseCompactFeatureRefsSpec(spec string) ([]FeatureRefItem, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return nil, nil
+	}
+	var rawItems []FeatureRefItem
+	for _, entry := range strings.Split(s, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		parts := strings.Split(entry, ":")
+		if len(parts) < 2 {
+			return nil, fmt.Errorf("invalid compact feature_ref entry %q (expected Name:Sequence[:Pattern])", entry)
+		}
+		var namePart, seqPart, patPart string
+		last := strings.TrimSpace(parts[len(parts)-1])
+		if len(parts) >= 3 && strings.Contains(last, "(BC)") {
+			patPart = last
+			seqPart = strings.TrimSpace(parts[len(parts)-2])
+			namePart = strings.TrimSpace(strings.Join(parts[:len(parts)-2], ":"))
+		} else {
+			seqPart = last
+			namePart = strings.TrimSpace(strings.Join(parts[:len(parts)-1], ":"))
+		}
+		rawItems = append(rawItems, FeatureRefItem{
+			OriginalName: namePart,
+			Sequence:     seqPart,
+			Pattern:      patPart,
+		})
+	}
+	if len(rawItems) == 0 {
+		return nil, nil
+	}
+	return NormalizeAndValidateFeatureRefs(rawItems)
+}
+
+// RenderFeatureRefCSV renders a 10x Genomics Cell Ranger compliant feature_ref.csv (LF line endings).
+func RenderFeatureRefCSV(items []FeatureRefItem) (string, error) {
+	norm, err := NormalizeAndValidateFeatureRefs(items)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("id,name,read,pattern,sequence,feature_type\n")
+	for _, it := range norm {
+		fmt.Fprintf(&b, "%s,%s,%s,%s,%s,%s\n", it.ID, it.Name, it.Read, it.Pattern, it.Sequence, it.FeatureType)
+	}
+	return b.String(), nil
 }
 
 func isRecognizedKnownSpeciesToken(s string) bool {

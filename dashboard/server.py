@@ -389,19 +389,21 @@ class TelemetryCollector:
             raise ValueError("单次粘贴文本过大（上限 2MB）")
 
         tsv_path = self.base_dir / "shimo_species.tsv"
-        # Load existing canonical rows {CODE: (code, species, client, sample_name)}
+        # Preserve full 9-column canonical schema:
+        # [0:测序标号, 1:物种名称, 2:建库类型, 3:预期文库, 4:客户单位, 5:样品名称, 6:来源工作表, 7:Flex子样本, 8:蛋白标签明细]
         records = {}
+        order_keys = []
         if tsv_path.is_file():
             for line in tsv_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()[1:]:
                 parts = line.split("\t")
                 if len(parts) >= 2 and parts[0].strip() and parts[1].strip():
+                    while len(parts) < 9:
+                        parts.append("")
                     c = parts[0].strip()
-                    records[c.upper()] = (
-                        c,
-                        parts[1].strip(),
-                        parts[2].strip() if len(parts) > 2 else "",
-                        parts[3].strip() if len(parts) > 3 else "",
-                    )
+                    ku = c.upper()
+                    if ku not in records:
+                        order_keys.append(ku)
+                    records[ku] = [p.strip() for p in parts[:9]]
 
         sep = "\t" if "\t" in text else ","
         id_col, sp_col, cl_col, nm_col = -1, -1, -1, -1
@@ -445,16 +447,30 @@ class TelemetryCollector:
                     if not sp and c.lower() in known_sp_tokens:
                         sp = c
             if code and sp and SAFE_CODE_RE.match(code):
-                records[code.upper()] = (code, sp, cl, nm)
+                ku = code.upper()
+                prev = records.get(ku, [code, "", "", "", "", "", "manual_paste", "", ""])
+                if ku not in records:
+                    order_keys.append(ku)
+                records[ku] = [
+                    code,
+                    sp,
+                    prev[2],
+                    prev[3],
+                    cl or prev[4],
+                    nm or prev[5],
+                    prev[6] or "manual_paste",
+                    prev[7],
+                    prev[8],
+                ]
                 imported += 1
 
         if imported == 0:
             raise ValueError("未在粘贴内容中识别到有效的【测序标号 + 物种名称】记录（可直接从石墨复制包含表头的多行，或按 `FX486\t小鼠` 格式粘贴）")
 
-        out_lines = ["测序标号\t物种名称\t客户单位\t样品名称"]
-        for k in sorted(records.keys()):
-            c, sp, cl, nm = records[k]
-            out_lines.append(f"{c}\t{sp}\t{cl}\t{nm}")
+        out_lines = ["测序标号\t物种名称\t建库类型\t预期文库\t客户单位\t样品名称\t来源工作表\tFlex子样本\t蛋白标签明细"]
+        for k in order_keys:
+            if k in records:
+                out_lines.append("\t".join(records[k]))
         atomic_write_text(tsv_path, "\n".join(out_lines) + "\n", mode=0o600)
         self.trigger_analysis_sync_async()
         return {"ok": True, "imported": imported, "total": len(records)}
@@ -1057,12 +1073,15 @@ done
             shimo_kit = (meta.get("kit_type") or "").strip()
             shimo_client = (meta.get("client_name") or "").strip()
             flex_list = meta.get("flex_samples") or []
+            fref_list = meta.get("feature_refs") or []
             pipe_override = (meta.get("pipeline_override") or "").strip()
             kit_disp = g.get("kit_category") or hint["kit_category"]
             engine_disp = g.get("pipeline") or hint["engine"]
             if flex_list or pipe_override == "cellranger_flex_v9":
                 kit_disp = f"10X Flex 混样拆分 ({len(flex_list)}子样本)" + (f" · {shimo_client}" if shimo_client else "")
                 engine_disp = "cellranger-9.0.1 multi (Flex 2020-A v1.0.1)"
+            elif fref_list:
+                kit_disp = f"{kit_disp} · 已关联 {len(fref_list)} 个抗体/标签"
             elif bool(g.get("has_unknown_code", False)) and shimo_kit:
                 kit_disp = f"外部/特殊建库：石墨登记为「{shimo_kit}」" + (f" ({shimo_client})" if shimo_client else "")
             reason_disp = g.get("blocked_reason") or g.get("error") or ""

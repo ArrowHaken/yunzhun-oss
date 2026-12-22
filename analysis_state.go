@@ -366,18 +366,22 @@ func (g *SampleGroupRecord) RecomputeReadiness() {
 	if isFlex && hasFlexMapping && g.Metadata != nil && strings.TrimSpace(g.Metadata.PipelineOverride) == "" {
 		g.Metadata.PipelineOverride = pipelineCellRangerFlexV9
 	}
+	needsFeatureRef := g.Libraries["protein"] != nil || g.Libraries["crispr"] != nil
+	hasFeatureRef := g.Metadata != nil && (strings.TrimSpace(g.Metadata.CustomFeatureRef) != "" || len(g.Metadata.FeatureRefs) > 0)
 
-	// Unblock previously held unknown-code or Flex groups once pipeline_override / flex_samples arrives,
-	// or refine the blocked message once Shimo identifies an unknown-prefix sample as a Flex library.
+	// Unblock previously held unknown-code, Flex, or protein/hashtag groups once pipeline_override / flex_samples / feature_refs arrives.
 	if g.Status == analysisBlocked {
 		canUnblockUnknown := g.HasUnknownCode && g.Metadata != nil && strings.TrimSpace(g.Metadata.PipelineOverride) != "" && (!isFlex || hasFlexMapping)
 		canUnblockFlex := isFlex && hasFlexMapping && (!g.HasUnknownCode || strings.TrimSpace(g.Metadata.PipelineOverride) != "")
-		if canUnblockUnknown || canUnblockFlex {
+		canUnblockFeature := !g.HasUnknownCode && !isFlex && needsFeatureRef && hasFeatureRef
+		if canUnblockUnknown || canUnblockFlex || canUnblockFeature {
 			g.Status = analysisWaitingLibs
 			g.BlockedReason = ""
 			g.Error = ""
 		} else if isFlex && !hasFlexMapping {
 			g.BlockedReason = fmt.Sprintf("石墨登记为 Flex文库，等待《Flex样品子样品名称及探针》补充 %q 的子样品名称与探针编号后再启动拆分计算", g.DisplayID)
+		} else if needsFeatureRef && !hasFeatureRef && len(g.MissingRoles) == 0 {
+			g.BlockedReason = fmt.Sprintf("该样本含蛋白/Hashtag标签文库，等待石墨《抗体标签或蛋白信息》补充 %q 的抗体/标签名称与 Barcode 序列后自动启动合并计算", g.DisplayID)
 		}
 	}
 	switch g.Status {
@@ -398,6 +402,11 @@ func (g *SampleGroupRecord) RecomputeReadiness() {
 	}
 	if len(g.MissingRoles) > 0 {
 		g.Status = analysisWaitingLibs
+		return
+	}
+	if needsFeatureRef && !hasFeatureRef {
+		g.Status = analysisBlocked
+		g.BlockedReason = fmt.Sprintf("该样本含蛋白/Hashtag标签文库，等待石墨《抗体标签或蛋白信息》补充 %q 的抗体/标签名称与 Barcode 序列后自动启动合并计算", g.DisplayID)
 		return
 	}
 	if g.Metadata == nil || (strings.TrimSpace(g.Metadata.Species) == "" && strings.TrimSpace(g.Metadata.CustomTranscriptome) == "") {

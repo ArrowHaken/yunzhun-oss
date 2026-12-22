@@ -1455,6 +1455,86 @@ func TestHuadaRatSupportedAnd10xRatFailsClosed(t *testing.T) {
 	}
 }
 
+func TestShimoFeatureRefSheetAndDynamicFeatureRefCSV(t *testing.T) {
+	// 1. Trademark ™ & spaces must strip cleanly to pure ASCII for Cell Ranger MULTI_PREFLIGHT.
+	if got := SanitizeFeatureRefID("TotalSeq™-B0301 anti-mouse Hashtag 1"); got != "TotalSeq-B0301_anti-mouse_Hashtag_1" {
+		t.Fatalf("SanitizeFeatureRefID got %q", got)
+	}
+	// 2. Parse Shimo 3端 + 抗体标签或蛋白信息 rows matching Lin老师's exact screenshot (HX693 + TotalSeq™-B0301..0303).
+	tsv := strings.Join([]string{
+		"测序标号\t物种名称\t建库类型\t预期文库\t客户单位\t样品名称\t来源工作表\tFlex子样本\t蛋白标签明细",
+		"HX693\t小鼠\tv4+标签\tgex,protein\t省医\tm1\t3端!D5001\t\tTotalSeq™-B0301 anti-mouse Hashtag 1:ACCCACCAGTAAGAC;TotalSeq™-B0302 anti-mouse Hashtag 2:GGTCGAGAGCATTCA;TotalSeq™-B0303 anti-mouse Hashtag 3:CTTGCCGCATGTCAT",
+		"测序标号\t抗体/标签名称\tBarcode序列\tpattern（选填）\t物种",
+		"FX497\tCD27_TotalSeqA\tCAAGGTATGTCACTG\t\t人",
+		"FX497\tCD28_Custom\tATTAAGAGCGTGTTG\t5PNNNNNNNNNN(BC)NNNNNNNNN\t人",
+	}, "\n") + "\n"
+	prov, err := ParseShimoTableBytes("shimo.tsv", []byte(tsv))
+	if err != nil {
+		t.Fatalf("ParseShimoTableBytes: %v", err)
+	}
+
+	// Lookup via vendor IDs AM3HX693 / AM3PHX693 -> base HX693
+	meta693, ok, err := prov.Lookup(context.Background(), "AM3HX693", "HX693")
+	if err != nil || !ok || len(meta693.FeatureRefs) != 3 {
+		t.Fatalf("expected 3 FeatureRefs for AM3HX693, ok=%v err=%v meta=%+v", ok, err, meta693)
+	}
+
+	// Verify blocked group auto-unblocks once FeatureRefs arrive in metadata, while manual_ignored stays ignored!
+	g := &SampleGroupRecord{
+		GroupKey:  "3GEMX-693",
+		DisplayID: "AM3HX693",
+		Platform:  "10x",
+		IsGEMX:    true,
+		Status:    analysisBlocked,
+		Libraries: map[string]*LibraryDelivery{
+			"gex":     {SampleID: "AM3HX693", OANormalizedID: "HX693", Role: "gex", FastqDirs: []string{"/share/raw/AM3HX693"}},
+			"protein": {SampleID: "AM3PHX693", OANormalizedID: "PHX693", Role: "protein", FastqDirs: []string{"/share/raw/AM3PHX693"}},
+		},
+		Metadata: &SampleMetadata{Species: "小鼠", ExpectedRoles: []string{"gex", "protein"}},
+	}
+	g.RecomputeReadiness()
+	if g.Status != analysisBlocked || !strings.Contains(g.BlockedReason, "抗体标签或蛋白信息") {
+		t.Fatalf("expected missing feature_refs to block waiting for 抗体标签或蛋白信息, got status=%s reason=%q", g.Status, g.BlockedReason)
+	}
+	g.Metadata = &meta693
+	g.RecomputeReadiness()
+	if g.Status != analysisReady {
+		t.Fatalf("expected group to auto-unblock to ready once FeatureRefs arrive, got status=%s reason=%q", g.Status, g.BlockedReason)
+	}
+
+	aCfg := &AnalysisCfg{
+		Enabled:       true,
+		ArchiveRoot:   "/share/home/guests04/auto_deliver/results",
+		NodeWorkRoots: map[string]string{"node01": "/share1/guests04/work"},
+	}
+	plan, err := BuildPipelinePlan(g, aCfg, "node01", "AM3HX693_run1")
+	if err != nil {
+		t.Fatalf("BuildPipelinePlan: %v", err)
+	}
+	frefCSV := plan.AuxFiles["feature_ref.csv"]
+	for _, want := range []string{
+		"id,name,read,pattern,sequence,feature_type\n",
+		"TotalSeq-B0301_anti-mouse_Hashtag_1,TotalSeq-B0301_anti-mouse_Hashtag_1,R2,5PNNNNNNNNNN(BC),ACCCACCAGTAAGAC,Antibody Capture\n",
+		"TotalSeq-B0303_anti-mouse_Hashtag_3,TotalSeq-B0303_anti-mouse_Hashtag_3,R2,5PNNNNNNNNNN(BC),CTTGCCGCATGTCAT,Antibody Capture\n",
+	} {
+		if !strings.Contains(frefCSV, want) {
+			t.Fatalf("feature_ref.csv missing %q:\n%s", want, frefCSV)
+		}
+	}
+	if !strings.Contains(plan.AuxFiles["multi_config.csv"], "reference,/share1/guests04/work/AM3HX693_run1/feature_ref.csv\n") {
+		t.Fatalf("multi_config.csv did not reference generated feature_ref.csv:\n%s", plan.AuxFiles["multi_config.csv"])
+	}
+
+	// Verify TotalSeqA auto-infers 5P(BC) and explicit pattern is preserved on FX497
+	meta497, ok, err := prov.Lookup(context.Background(), "AM5PFX497", "PFX497")
+	if err != nil || !ok || len(meta497.FeatureRefs) != 2 {
+		t.Fatalf("expected 2 FeatureRefs for FX497, got ok=%v err=%v meta=%+v", ok, err, meta497)
+	}
+	if meta497.FeatureRefs[0].Pattern != "5P(BC)" || meta497.FeatureRefs[1].Pattern != "5PNNNNNNNNNN(BC)NNNNNNNNN" {
+		t.Fatalf("unexpected patterns on FX497: %+v", meta497.FeatureRefs)
+	}
+}
+
 
 
 

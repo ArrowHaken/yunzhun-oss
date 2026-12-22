@@ -58,6 +58,13 @@ FLEX_DETAIL_SHEETS = [
     "Flex明细",
 ]
 
+FEATURE_REF_SHEETS = [
+    "抗体标签或蛋白信息",
+    "蛋白及标签参考信息",
+    "蛋白标签参考信息",
+    "抗体标签信息",
+]
+
 HUMAN_TOKENS = {"人", "人类", "human", "homo_sapiens", "homo sapiens", "grch38", "hg38", "hsapiens"}
 MOUSE_TOKENS = {"鼠", "小鼠", "mouse", "mus_musculus", "mus musculus", "mm10", "grcm38", "mmusculus"}
 RAT_TOKENS = {"大鼠", "rat", "rattus_norvegicus", "rattus norvegicus", "rn6", "rn7", "mratbn7", "mratbn7.2"}
@@ -281,19 +288,54 @@ def load_existing_flex_mapped_keys(base_dir: Path) -> set:
     return mapped
 
 
-def collect_needed_samples(base_dir: Path, extra_samples: list, force: bool) -> list:
+def load_existing_feature_mapped_keys(base_dir: Path) -> set:
+    """Returns uppercase sample keys that already have feature_refs / custom_feature_ref configured."""
+    mapped = set()
+    tsv_path = base_dir / "shimo_species.tsv"
+    if tsv_path.is_file():
+        for line in tsv_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 9 and parts[0].strip() and ":" in parts[8]:
+                for cand in derive_shimo_lookup_candidates(parts[0].strip()):
+                    mapped.add(cand)
+    yaml_path = base_dir / "sample_metadata.yaml"
+    if yaml_path.is_file():
+        cur_id = ""
+        for raw in yaml_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m_id = re.match(r"^\s{2}([A-Za-z0-9._\-]+)\s*:\s*$", raw)
+            if m_id:
+                cur_id = m_id.group(1).strip().upper()
+                continue
+            if cur_id and re.match(r"^\s{4}(?:feature_refs|custom_feature_ref)\s*:", raw):
+                for cand in derive_shimo_lookup_candidates(cur_id):
+                    mapped.add(cand)
+    return mapped
+
+
+def collect_needed_samples(base_dir: Path, extra_samples: list, force: bool) -> tuple:
     known = set() if force else load_existing_ledger_keys(base_dir)
     flex_mapped = set() if force else load_existing_flex_mapped_keys(base_dir)
+    feature_mapped = set() if force else load_existing_feature_mapped_keys(base_dir)
     needed = []
+    require_feature_tokens = set()
 
-    def consider(raw_id: str, require_flex_map: bool = False):
+    def consider(raw_id: str, require_flex_map: bool = False, require_feature_map: bool = False):
         raw_id = (raw_id or "").strip()
         if not raw_id:
             return
         cands = derive_shimo_lookup_candidates(raw_id)
+        if require_feature_map:
+            for c in cands:
+                require_feature_tokens.add(c)
         if not force:
             if require_flex_map:
                 if any(c in flex_mapped for c in cands):
+                    return
+            elif require_feature_map:
+                if any(c in feature_mapped for c in cands):
                     return
             elif any(c in known for c in cands):
                 return
@@ -303,17 +345,18 @@ def collect_needed_samples(base_dir: Path, extra_samples: list, force: bool) -> 
     for s in extra_samples:
         consider(s)
     if extra_samples:
-        return needed
+        return needed, require_feature_tokens
 
     analysis_doc = read_json_safe(base_dir / ".state" / "analysis.json", {"groups": {}})
     for g in (analysis_doc.get("groups") or {}).values():
-        if not g:
+        if not g or g.get("manual_ignored"):
             continue
         st = g.get("status", "")
         meta = g.get("metadata") or {}
         has_sp = bool((meta.get("species") or "").strip())
         kit_str = (meta.get("kit_type") or "").lower()
         breason = (g.get("blocked_reason") or "").lower()
+        libs = g.get("libraries") or {}
         is_unmapped_flex = (
             st == "blocked"
             and ("flex" in kit_str or "flex" in breason)
@@ -322,14 +365,23 @@ def collect_needed_samples(base_dir: Path, extra_samples: list, force: bool) -> 
         if is_unmapped_flex:
             consider(g.get("display_id", ""), require_flex_map=True)
             continue
+        is_unmapped_feature = (
+            st == "blocked"
+            and ("protein" in libs or "crispr" in libs or "抗体标签或蛋白信息" in breason or "feature_ref" in breason)
+            and not (meta.get("feature_refs") or [])
+            and not (meta.get("custom_feature_ref") or "").strip()
+        )
+        if is_unmapped_feature:
+            consider(g.get("display_id", ""), require_feature_map=True)
+            continue
         # Sync any group waiting for metadata, OR waiting_libraries without metadata yet (so 5' expected_roles & species populate early!)
         if st in ("waiting_metadata", "waiting_libraries") and (force or not has_sp):
             consider(g.get("display_id", ""))
-            for lib in (g.get("libraries") or {}).values():
+            for lib in libs.values():
                 if lib and lib.get("sample_id"):
                     consider(lib["sample_id"])
 
-    return needed
+    return needed, require_feature_tokens
 
 
 def detect_header_indices(row: list) -> dict:
@@ -391,7 +443,33 @@ def normalize_flex_probe_bc(raw: str) -> str:
     return "|".join(tokens)
 
 
-def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys: set = None, verify_only: bool = False) -> dict:
+def detect_feature_ref_cols(row: list) -> dict:
+    cols = {"code": -1, "name": -1, "seq": -1, "pattern": -1, "species": -1}
+    for i, cell in enumerate(row):
+        h = (cell or "").strip().lower()
+        if not h:
+            continue
+        if h in {"测序标号", "测序编号", "文库编号", "文库名称", "样本编号", "样品编号"} and cols["code"] < 0:
+            cols["code"] = i
+        elif h in {"抗体/标签名称", "抗体名称", "标签名称", "蛋白名称", "抗体或标签名称", "品名", "feature_name"} and cols["name"] < 0:
+            cols["name"] = i
+        elif h in {"barcode序列", "barcode", "barcode sequence", "sequence", "序列", "标签序列"} and cols["seq"] < 0:
+            cols["seq"] = i
+        elif (h.startswith("pattern") or h == "模式") and cols["pattern"] < 0:
+            cols["pattern"] = i
+        elif h in {"物种", "物种名称", "样本物种", "species"} and cols["species"] < 0:
+            cols["species"] = i
+    return cols
+
+
+def lookup_samples_in_shimo(
+    state_path: Path,
+    sample_ids: list,
+    flex_mapped_keys: set = None,
+    feature_mapped_keys: set = None,
+    require_feature_tokens: set = None,
+    verify_only: bool = False,
+) -> dict:
     """Opens Shimo Sheets headless in strictly read-only mode and resolves each sample ID."""
     from playwright.sync_api import sync_playwright
 
@@ -761,6 +839,100 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                     pairs = dedup
                 return f_sheet, pairs, sp_set, first_cell, err_msg
 
+            def find_feature_ref_sheet_name() -> str:
+                for ash in FEATURE_REF_SHEETS:
+                    if switch_sheet(ash):
+                        return ash
+                dyn_name = page.evaluate("""() => {
+                    const list = document.querySelector('.sm-sheet-tab-list');
+                    if (!list) return '';
+                    for (const el of list.querySelectorAll('*')) {
+                        const t = (el.innerText || '').trim();
+                        if (t && !t.includes('\\n') && (t.includes('抗体') || t.includes('蛋白'))) return t;
+                    }
+                    return '';
+                }""")
+                if dyn_name and switch_sheet(dyn_name):
+                    return dyn_name
+                return ""
+
+            def query_feature_refs_on_sheet(cands_list: list) -> tuple:
+                """Returns (sheet_name, entries_list[(name, seq, pat)], species_set, first_cell_addr, err_msg)."""
+                a_sheet = find_feature_ref_sheet_name()
+                if not a_sheet:
+                    return "", [], set(), "", ""
+                open_find_dialog_current_sheet()
+                a_hdr = read_row(1, 8)
+                a_cols = detect_feature_ref_cols(a_hdr)
+                if a_cols["code"] < 0 or a_cols["name"] < 0 or a_cols["seq"] < 0:
+                    return a_sheet, [], set(), "", f"《{a_sheet}》表头未识别到 测序标号/抗体标签名称/Barcode序列 ({a_hdr})"
+                entries = []
+                sp_set = set()
+                first_cell = ""
+                err_msg = ""
+
+                def collect_feature_row(rn: int):
+                    nonlocal err_msg
+                    nm = read_cell(a_cols["name"], rn).strip()
+                    sq = re.sub(r"\s+", "", read_cell(a_cols["seq"], rn)).upper()
+                    pt = read_cell(a_cols["pattern"], rn).strip() if a_cols["pattern"] >= 0 else ""
+                    sp_raw = read_cell(a_cols["species"], rn).strip() if a_cols["species"] >= 0 else ""
+                    csp = canonical_species(sp_raw)
+                    if csp:
+                        sp_set.add(csp)
+                    if not nm and not sq:
+                        return
+                    if not nm or not re.match(r"^[ACGT]{6,64}$", sq):
+                        err_msg = f"《{a_sheet}》第 {rn} 行名称或 Barcode 序列格式不合法 ({nm!r} / {sq!r})"
+                        return
+                    if pt and ("(BC)" not in pt or not re.match(r"^[ACGTNB53P()^$]+$", pt)):
+                        err_msg = f"《{a_sheet}》第 {rn} 行 pattern 格式不合法 ({pt!r}，必须包含 '(BC)')"
+                        return
+                    clean_nm = nm.replace(";", "_").replace(":", "_").replace("\t", " ")
+                    entries.append((clean_nm, sq, pt))
+
+                for tok in cands_list:
+                    find_input.click()
+                    page.keyboard.press("Control+a")
+                    find_input.fill(tok)
+                    search_btn.click()
+                    page.wait_for_timeout(320)
+                    c_addr = (nb.input_value() or "").strip()
+                    c_val = (fb.inner_text() or "").strip()
+                    seen_acells = set()
+                    while c_addr and c_addr not in seen_acells and c_val.upper() == tok.upper():
+                        seen_acells.add(c_addr)
+                        if not first_cell:
+                            first_cell = c_addr
+                        mr = re.match(r"^[A-Z]+(\d+)$", c_addr)
+                        if mr:
+                            collect_feature_row(int(mr.group(1)))
+                            jump_to(c_addr)
+                        search_btn.click()
+                        page.wait_for_timeout(250)
+                        c_addr = (nb.input_value() or "").strip()
+                        c_val = (fb.inner_text() or "").strip()
+                    if entries:
+                        break
+                if not entries:
+                    for c_addr, rn, _ in find_rows_via_namebox_fallback(a_sheet, a_cols["code"], cands_list, max_tail=240):
+                        if not first_cell:
+                            first_cell = c_addr
+                        collect_feature_row(rn)
+                if entries and not err_msg:
+                    seen_seq = {}
+                    dedup = []
+                    for nm, sq, pt in entries:
+                        if (nm, sq, pt) in dedup:
+                            continue
+                        key_sp = (sq, pt)
+                        if key_sp in seen_seq and seen_seq[key_sp] != nm:
+                            err_msg = f"《{a_sheet}》中存在重复分配的 Barcode 序列 {sq} ({seen_seq[key_sp]} vs {nm})"
+                        seen_seq[key_sp] = nm
+                        dedup.append((nm, sq, pt))
+                    entries = dedup
+                return a_sheet, entries, sp_set, first_cell, err_msg
+
             # Deduplicate lookup by primary Shimo token so paired libraries (AM5CFX494 + AM5TFX494 -> FX494) only query once
             token_cache = {}
 
@@ -881,11 +1053,31 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                             "cell": f_cell,
                         }
                     else:
-                        outcome = {
-                            "status": "not_found",
-                            "query_token": primary_tok,
-                            "reason": f_err or f"在石墨业务子表中均未搜到编号 {primary_tok}（可能实验员尚未录入台账）",
-                        }
+                        a_sheet, a_entries, a_sps, a_cell, a_err = query_feature_refs_on_sheet(cands)
+                        if a_entries and not a_err and len(a_sps) == 1:
+                            only_sp = next(iter(a_sps))
+                            fref_spec = ";".join(f"{nm}:{sq}:{pt}" if pt else f"{nm}:{sq}" for nm, sq, pt in a_entries)
+                            outcome = {
+                                "status": "resolved",
+                                "query_token": primary_tok,
+                                "matched_id": primary_tok,
+                                "species": only_sp,
+                                "raw_species": only_sp,
+                                "kit_type": "蛋白/标签文库",
+                                "expected_roles": "gex,protein",
+                                "flex_samples": "",
+                                "feature_refs": fref_spec,
+                                "client": "",
+                                "sample_name": primary_tok,
+                                "sheet": a_sheet,
+                                "cell": a_cell,
+                            }
+                        else:
+                            outcome = {
+                                "status": "not_found",
+                                "query_token": primary_tok,
+                                "reason": f_err or a_err or f"在石墨业务子表中均未搜到编号 {primary_tok}（可能实验员尚未录入台账）",
+                            }
                 else:
                     canon_set = {r["canon_species"] for r in matched_records if r["canon_species"]}
                     raw_sp_set = {r["raw_species"] for r in matched_records if r["raw_species"]}
@@ -923,6 +1115,7 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                                 "kit_type": best["kit_type"],
                                 "expected_roles": ",".join(roles),
                                 "flex_samples": "",
+                                "feature_refs": "",
                                 "client": best["client"],
                                 "sample_name": best["sample_name"],
                                 "sheet": best["sheet"],
@@ -942,6 +1135,24 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
                                     outcome["partial_tsv_save"] = True
                                     outcome["reason"] = flex_err or (
                                         f"石墨《{best['sheet']}》登记为 Flex文库，但尚未在《Flex样品子样品名称及探针》子表中查到 {primary_tok} 的子样品与探针编号"
+                                    )
+                            # If this sample includes a protein / hashtag library, look up its rows in 《抗体标签或蛋白信息》!
+                            elif "protein" in roles or any(re.match(r"(?i)^(?:AM[35])?P(?:HX?|FX?)\d+$", c) for c in cands) or (require_feature_tokens and any(c in require_feature_tokens for c in cands)):
+                                a_sheet, a_entries, a_sps, _, a_err = query_feature_refs_on_sheet(cands)
+                                if a_sps and best["canon_species"] not in a_sps:
+                                    a_err = f"主表物种({best['canon_species']})与《{a_sheet}》登记物种({','.join(sorted(a_sps))})冲突"
+                                if a_entries and not a_err:
+                                    outcome["feature_refs"] = ";".join(f"{nm}:{sq}:{pt}" if pt else f"{nm}:{sq}" for nm, sq, pt in a_entries)
+                                    if "protein" not in roles:
+                                        roles = sorted(set(roles) | {"gex", "protein"})
+                                        outcome["expected_roles"] = ",".join(roles)
+                                already_local_fref = bool(feature_mapped_keys and any(c in feature_mapped_keys for c in cands))
+                                must_have_fref_now = bool(require_feature_tokens and any(c in require_feature_tokens for c in cands))
+                                if not outcome["feature_refs"] and not already_local_fref and (a_err or must_have_fref_now):
+                                    outcome["status"] = "missing_feature_refs"
+                                    outcome["partial_tsv_save"] = True
+                                    outcome["reason"] = a_err or (
+                                        f"样本 {primary_tok} 的蛋白/标签文库已齐套，但尚未在石墨《抗体标签或蛋白信息》子表中查到其抗体/标签名称与 Barcode 序列"
                                     )
                     elif not raw_sp_set:
                         m0 = matched_records[0]
@@ -971,8 +1182,8 @@ def lookup_samples_in_shimo(state_path: Path, sample_ids: list, flex_mapped_keys
 
 
 def upsert_shimo_tsv(tsv_path: Path, resolved_items: list) -> tuple:
-    """Upserts resolved entries into shimo_species.tsv atomically with expected_roles & Flex sub-sample support."""
-    header = "测序标号\t物种名称\t建库类型\t预期文库\t客户单位\t样品名称\t来源工作表\tFlex子样本"
+    """Upserts resolved entries into shimo_species.tsv atomically with expected_roles, Flex sub-samples & protein/hashtag feature_refs."""
+    header = "测序标号\t物种名称\t建库类型\t预期文库\t客户单位\t样品名称\t来源工作表\tFlex子样本\t蛋白标签明细"
     existing_rows = []
     by_key = {}
 
@@ -985,16 +1196,17 @@ def upsert_shimo_tsv(tsv_path: Path, resolved_items: list) -> tuple:
             c0 = cols[0].strip()
             if c0.lower() in ID_HEADERS:
                 continue
-            while len(cols) < 8:
+            while len(cols) < 9:
                 cols.append("")
             key = c0.upper()
-            by_key[key] = [c.strip() for c in cols[:8]]
+            by_key[key] = [c.strip() for c in cols[:9]]
             existing_rows.append(key)
 
     added = 0
     for item in resolved_items:
         key = (item.get("query_token") or item.get("matched_id") or item["raw_id"]).strip().upper()
         prev_flex = by_key[key][7] if key in by_key and len(by_key[key]) >= 8 else ""
+        prev_fref = by_key[key][8] if key in by_key and len(by_key[key]) >= 9 else ""
         row = [
             key,
             item["species"],
@@ -1004,6 +1216,7 @@ def upsert_shimo_tsv(tsv_path: Path, resolved_items: list) -> tuple:
             item.get("sample_name", ""),
             f"{item.get('sheet', '')}!{item.get('cell', '')}",
             item.get("flex_samples", "") or prev_flex,
+            item.get("feature_refs", "") or prev_fref,
         ]
         if key not in by_key:
             existing_rows.append(key)
@@ -1108,7 +1321,7 @@ def main():
     })
 
     extra = [x.strip() for x in args.samples.split(",") if x.strip()]
-    needed = collect_needed_samples(base_dir, extra, args.force)
+    needed, require_feature_tokens = collect_needed_samples(base_dir, extra, args.force)
 
     cur_dt = now_cst()
     cur_ts = cur_dt.timestamp()
@@ -1127,8 +1340,16 @@ def main():
     st["last_check_at"] = cur_str
 
     flex_mapped_now = load_existing_flex_mapped_keys(base_dir)
+    feature_mapped_now = load_existing_feature_mapped_keys(base_dir)
     try:
-        res = lookup_samples_in_shimo(storage_state, needed, flex_mapped_keys=flex_mapped_now, verify_only=(not needed))
+        res = lookup_samples_in_shimo(
+            storage_state,
+            needed,
+            flex_mapped_keys=flex_mapped_now,
+            feature_mapped_keys=feature_mapped_now,
+            require_feature_tokens=require_feature_tokens,
+            verify_only=(not needed),
+        )
     except Exception as exc:
         st["state"] = "error"
         st["last_error"] = f"石墨页面读取异常: {exc}"
@@ -1239,6 +1460,7 @@ def main():
                 "client": x.get("client", ""),
                 "sample_name": x.get("sample_name", ""),
                 "location": f"{x.get('sheet')}!{x.get('cell')}",
+                "feature_refs_count": len([e for e in (x.get("feature_refs") or "").split(";") if e.strip()]),
             }
             for x in resolved_items
         ],

@@ -276,9 +276,20 @@ func BuildPipelinePlan(group *SampleGroupRecord, cfg *AnalysisCfg, targetNode, r
 		}
 		var featureRef string
 		if hasFeature {
-			featureRef = strings.TrimSpace(group.Metadata.CustomFeatureRef)
-			if featureRef == "" || !path.IsAbs(featureRef) {
-				return nil, fmt.Errorf("group %s has protein/CRISPR library but lacks an absolute custom_feature_ref CSV", group.GroupKey)
+			if strings.TrimSpace(group.Metadata.CustomFeatureRef) != "" {
+				featureRef = strings.TrimSpace(group.Metadata.CustomFeatureRef)
+				if !path.IsAbs(featureRef) {
+					return nil, fmt.Errorf("group %s has protein/CRISPR library but custom_feature_ref %q is not an absolute path", group.GroupKey, featureRef)
+				}
+			} else if len(group.Metadata.FeatureRefs) > 0 {
+				frefCSV, err := RenderFeatureRefCSV(group.Metadata.FeatureRefs)
+				if err != nil {
+					return nil, fmt.Errorf("group %s invalid feature_refs: %w", group.GroupKey, err)
+				}
+				plan.AuxFiles["feature_ref.csv"] = frefCSV
+				featureRef = path.Join(plan.WorkDir, "feature_ref.csv")
+			} else {
+				return nil, fmt.Errorf("group %s has protein/CRISPR library but lacks an absolute custom_feature_ref CSV or Shimo 抗体标签或蛋白信息 entries", group.GroupKey)
 			}
 		}
 
