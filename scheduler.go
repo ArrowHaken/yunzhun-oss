@@ -655,7 +655,7 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 
 	if opts.RetryAnalysis {
 		for _, g := range aState.Groups {
-			if g.Status == analysisFailed || g.Status == analysisBlocked {
+			if (g.Status == analysisFailed || g.Status == analysisBlocked) && !g.ManualIgnored {
 				g.Status = analysisWaitingLibs
 				g.Attempts = 0
 				g.Error = ""
@@ -703,7 +703,7 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 	}
 	if metaProvider != nil {
 		for _, g := range aState.Groups {
-			if g.Status == analysisDone || g.Status == analysisSubmitted || g.Status == analysisRunning {
+			if g.ManualIgnored || g.Status == analysisDone || g.Status == analysisSubmitted || g.Status == analysisRunning {
 				continue
 			}
 			rawID, oaID := g.PrimarySampleIDs()
@@ -763,7 +763,7 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 	var errs []error
 	for _, k := range groupKeys {
 		g := aState.Groups[k]
-		if g.Status != analysisReady {
+		if g.ManualIgnored || g.Status != analysisReady {
 			continue
 		}
 		if g.Attempts >= acfg.MaxAttempts {

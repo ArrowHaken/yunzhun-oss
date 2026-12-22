@@ -270,6 +270,8 @@ def aligned_species_options(family: str) -> list:
 def detect_cellranger_substage(log_tail: str, status: str, missing_roles: list = None, pause_dispatch: bool = False) -> dict:
     if status == "done":
         return {"step": 6, "total": 6, "label": "已完成成果归档 & 本地 SSD 清理", "percent": 100}
+    if status == "ignored":
+        return {"step": 4, "total": 6, "label": "原始数据已下载校验并建好软链 · 按确认跳过自动生信计算", "percent": 100}
     if status == "waiting_libraries":
         role_labels = {"gex": "主转录组(C)", "tcr": "TCR(T)", "bcr": "BCR(B)", "huada_cdna": "华大cDNA", "huada_oligo": "华大Oligo"}
         miss_txt = "、".join(role_labels.get(r, r) for r in (missing_roles or [])) or "配对文库"
@@ -501,6 +503,47 @@ class TelemetryCollector:
                 if fcntl is not None:
                     fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         return {"ok": True, "task_id": matched_id[:12], "action": action}
+
+    def apply_sample_action(self, group_key: str, action: str) -> dict:
+        gk = (group_key or "").strip()
+        if not gk or action not in ("ignore", "release"):
+            raise ValueError("无效的样本操作参数")
+
+        state_path = self.base_dir / ".state" / "analysis.json"
+        lock_path = self.base_dir / ".state" / "analysis.json.lock"
+        if not state_path.is_file():
+            raise ValueError("状态文件 analysis.json 不存在")
+
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lf:
+            if fcntl is not None:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                doc = json.loads(state_path.read_text(encoding="utf-8"))
+                groups = doc.get("groups") or {}
+                if gk not in groups:
+                    raise ValueError(f"未找到样本组 {gk}")
+                g = groups[gk]
+                if g.get("status") in ("submitted", "running", "done"):
+                    raise ValueError(f"样本当前状态为 {g.get('status')}，不支持忽略或重置")
+                if action == "ignore":
+                    g["manual_ignored"] = True
+                    g["status"] = "blocked"
+                    g["blocked_reason"] = "按生信确认无需自动运行生信计算（原始 FASTQ 与标准化软链已完整保留在集群）"
+                elif action == "release":
+                    g["manual_ignored"] = False
+                    g["status"] = "waiting_libraries"
+                    g["blocked_reason"] = ""
+                    g["error"] = ""
+                    g["attempts"] = 0
+                g["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                atomic_write_text(state_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        if action == "release":
+            self.trigger_analysis_sync_async()
+        return {"ok": True, "group_key": gk, "action": action}
 
     def fetch_remote_probe(self, active_script_dirs: list, failed_log_paths: list = None) -> dict:
         now = time.time()
@@ -1004,7 +1047,8 @@ done
             unres_entry = shimo_unres_all.get(disp) or shimo_unres_all.get(hint["shimo_base_id"]) or {}
             sdir = g.get("script_dir", "")
             log_tail = remote.get("sge_logs", {}).get(sdir, "")
-            st = g.get("status", "waiting_libraries")
+            sample_ignored = bool(g.get("manual_ignored", False))
+            st = "ignored" if sample_ignored else g.get("status", "waiting_libraries")
             missing_roles = g.get("missing_roles") or []
             substage = detect_cellranger_substage(log_tail, st, missing_roles=missing_roles, pause_dispatch=pause_dispatch)
             live_job = qstat_by_id.get(g.get("sge_job_id", ""), {})
@@ -1056,6 +1100,7 @@ done
                 "shimo_unresolved_status": unres_entry.get("status", ""),
                 "shimo_detected_species": unres_entry.get("raw_species", ""),
                 "status": st,
+                "manual_ignored": sample_ignored,
                 "task_ids": task_ids,
                 "missing_roles": missing_roles,
                 "flex_samples": flex_ui,
@@ -1228,15 +1273,20 @@ done
                         unknowns.append(u)
 
             all_ignored = all(d["manual_ignored"] for d in d_list)
+            all_samples_ignored = len(batch_samples) > 0 and all(s["status"] == "ignored" for s in batch_samples)
+            non_ignored_samples = [s for s in batch_samples if s["status"] != "ignored"]
             any_blocked_task = any(d["status"] in ("blocked", "failed") and not d["manual_ignored"] for d in d_list)
             any_attention_sample = any(s["status"] in ("waiting_metadata", "blocked", "failed") for s in batch_samples)
             all_tasks_done = all(d["status"] == "done" for d in d_list)
-            all_samples_done = len(batch_samples) > 0 and all(s["status"] == "done" for s in batch_samples)
+            all_samples_done = len(non_ignored_samples) > 0 and all(s["status"] == "done" for s in non_ignored_samples)
             any_running = any(d["status"] == "running" for d in d_list) or any(s["status"] in ("submitted", "running", "ready") for s in batch_samples)
 
             if all_ignored:
                 b_status = "ignored"
                 b_badge = "🔕 人工已忽略"
+            elif all_tasks_done and all_samples_ignored:
+                b_status = "ignored"
+                b_badge = f"🔕 数据已入库 · 跳过自动生信 ({len(batch_samples)}例)"
             elif any(d["status"] == "failed" and not d["manual_ignored"] for d in d_list):
                 b_status = "attention"
                 b_badge = "❌ 云端下载报错 · 待重试"
@@ -1622,6 +1672,9 @@ def make_handler(static_dir: Path, app_id: str, collector: TelemetryCollector):
                     return self._send_json(res)
                 if route == "/api/task-action":
                     res = collector.apply_task_action(body.get("task_id", ""), body.get("action", ""))
+                    return self._send_json(res)
+                if route == "/api/sample-action":
+                    res = collector.apply_sample_action(body.get("group_key", ""), body.get("action", ""))
                     return self._send_json(res)
                 return self._send_json({"ok": False, "error": "未知接口"}, 404)
             except ValueError as exc:

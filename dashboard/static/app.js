@@ -25,6 +25,7 @@
     done: { text: "已归档完成 (SSD已清理)", cls: "badge-ok" },
     failed: { text: "运行失败", cls: "badge-err" },
     blocked: { text: "⚠️ 安全拦截 · 待确认", cls: "badge-warn" },
+    ignored: { text: "🔕 跳过自动生信 (数据已留存)", cls: "badge-muted" },
   };
 
   const MAIL_DECISION_MAP = {
@@ -260,6 +261,7 @@
         } else if (it.kind === "blocked_sample" && it.group_key) {
           actions = `
             <div class="topbar-actions">
+              <button class="btn btn-sm btn-ghost btn-sample-action" data-group="${esc(it.group_key)}" data-sample="${esc(it.sample_id)}" data-action="ignore" type="button">忽略此样本 (不跑生信)</button>
               <button class="btn btn-sm btn-ghost btn-view-log" data-group="${esc(it.group_key)}" data-sample="${esc(it.sample_id)}" type="button">查看日志排查</button>
             </div>
           `;
@@ -386,6 +388,11 @@
     let actionsHtml = "";
     if (s.sge_job_id) {
       actionsHtml += `<button class="btn btn-sm btn-ghost btn-view-log" data-group="${esc(s.group_key)}" data-sample="${esc(s.sample_id)}" type="button">查看 SGE 日志</button>`;
+    }
+    if (s.status === "blocked" && s.group_key && !s.group_key.startsWith("UPCOMING-")) {
+      actionsHtml += `<button class="btn btn-sm btn-ghost btn-sample-action" data-group="${esc(s.group_key)}" data-sample="${esc(s.sample_id)}" data-action="ignore" type="button">忽略此样本 (不跑生信)</button>`;
+    } else if (s.status === "ignored" && s.group_key) {
+      actionsHtml += `<button class="btn btn-sm btn-ghost btn-sample-action" data-group="${esc(s.group_key)}" data-sample="${esc(s.sample_id)}" data-action="release" type="button">🔄 恢复自动计算</button>`;
     }
     if (s.has_web_summary && flexList.length <= 1) {
       actionsHtml += `<a class="btn btn-sm btn-ok" href="api/web-summary?group=${encodeURIComponent(s.group_key)}" target="_blank" rel="noopener">打开官方 QC 报告</a>`;
@@ -836,6 +843,44 @@
             showToast("❌ " + (res.error || "操作失败"));
           } else {
             showToast(act === "ignore" ? "✅ 已标记忽略该批次" : "✅ 已放行该批次进入下载队列");
+            refreshOverview();
+          }
+        } catch (err) {
+          showToast("请求异常: " + err);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    root.querySelectorAll(".btn-sample-action").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!isAuthenticated) {
+          showToast("请先登录 CatsCo 账号后再执行样本确认操作");
+          return;
+        }
+        const gk = btn.dataset.group;
+        const sid = btn.dataset.sample || gk;
+        const act = btn.dataset.action;
+        const confirmMsg =
+          act === "ignore"
+            ? `确认跳过样本 ${sid} 的自动生信计算吗？（集群已下载的原始 FASTQ 与软链将继续保留，后续可随时恢复）`
+            : `确认恢复样本 ${sid} 进入自动生信调度队列吗？`;
+        if (!window.confirm(confirmMsg)) return;
+        btn.disabled = true;
+        try {
+          const resp = await fetch("api/sample-action", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ group_key: gk, action: act }),
+          });
+          const res = await resp.json();
+          if (!resp.ok || !res.ok) {
+            showToast("❌ " + (res.error || "操作失败"));
+          } else {
+            showToast(act === "ignore" ? `✅ 已将样本 ${sid} 标记为跳过自动生信` : `✅ 已恢复样本 ${sid} 自动计算`);
             refreshOverview();
           }
         } catch (err) {

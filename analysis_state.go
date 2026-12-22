@@ -56,6 +56,7 @@ type SampleGroupRecord struct {
 	RequiredRoles  []string                    `json:"required_roles"`
 	MissingRoles   []string                    `json:"missing_roles,omitempty"`
 	Metadata       *SampleMetadata             `json:"metadata,omitempty"`
+	ManualIgnored  bool                        `json:"manual_ignored,omitempty"`
 	Status         string                      `json:"status"`
 	BlockedReason  string                      `json:"blocked_reason,omitempty"`
 	Error          string                      `json:"error,omitempty"`
@@ -355,6 +356,9 @@ func (g *SampleGroupRecord) RecomputeReadiness() {
 		}
 	}
 	g.MissingRoles = missing
+	if g.ManualIgnored {
+		return
+	}
 
 	isFlex := g.Libraries["flex"] != nil ||
 		(g.Metadata != nil && (isFlexKitType(g.Metadata.KitType) || strings.TrimSpace(g.Metadata.PipelineOverride) == pipelineCellRangerFlexV9))
@@ -500,6 +504,10 @@ func (s *AnalysisState) BuildLiveSummary(snap *ClusterSnapshot) LiveSummary {
 	sort.Strings(keys)
 	for _, k := range keys {
 		g := s.Groups[k]
+		if g.ManualIgnored {
+			summary.Counts["ignored"]++
+			continue
+		}
 		summary.Counts[g.Status]++
 		switch g.Status {
 		case analysisSubmitted, analysisRunning:

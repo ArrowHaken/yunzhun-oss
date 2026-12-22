@@ -50,7 +50,7 @@ func (n *NotifyCfg) UnmarshalYAML(decode func(any) error) error {
 		FromName:         "云准生信交付自动化平台",
 		PasswordEnv:      "FEISHU_MAIL_PASS",
 		SubjectPrefix:    "【生信自动交付完成】",
-		MonitorURL:       "https://monitor.example.com/yunzhun-oss-monitor/",
+		MonitorURL:       "https://artifact.catsco.cc/yunzhun-oss-monitor/",
 		AttachWebSummary: true,
 		MaxAttachMB:      25,
 		TimeoutSec:       120,
@@ -238,7 +238,7 @@ func collectNotifiableBatches(dlState *State, aState *AnalysisState, forceTarget
 
 		var groups []*SampleGroupRecord
 		for _, g := range aState.Groups {
-			if g == nil {
+			if g == nil || g.ManualIgnored {
 				continue
 			}
 			if groupMatchesBatch(g, taskIDSet, sampleKeySet) {
