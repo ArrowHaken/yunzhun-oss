@@ -56,6 +56,10 @@ OSS_PROGRESS_RE = re.compile(
     r"(?:[^,]*),\s*OK size:\s*([0-9,]+),\s*Progress:\s*([0-9]+(?:\.[0-9]+)?)%"
 )
 
+ARIA2_PROGRESS_RE = re.compile(
+    r"\[#[0-9a-fA-F]+\s+([0-9.]+[KMGTP]?i?B)/([0-9.]+[KMGTP]?i?B)\((\d+)%\)\s+CN:\d+\s+DL:([0-9.]+[KMGTP]?i?B)(?:\s+ETA:([^\]]+))?\]"
+)
+
 SEE_LOG_PATH_RE = re.compile(r"see\s+(/share/home/guests04/[^\s;]+?\.(?:log|txt))")
 
 SAMPLE_PREFIX_INFO = [
@@ -752,7 +756,7 @@ done
             pfields = pline.split()
             if len(pfields) >= 2:
                 comm_set.add(pfields[1].strip())
-        dl_proc_running = bool(comm_set & {"obsutil", "ossutil64", "ossutil", "rayfile-c", "tosutil"})
+        dl_proc_running = bool(comm_set & {"obsutil", "ossutil64", "ossutil", "rayfile-c", "tosutil", "aria2c"})
         md5_running = ("md5sum" in comm_set) and not dl_proc_running
 
         dl_progress = {}
@@ -861,6 +865,14 @@ done
                 downloaded = fmt_bytes(ok_sz)
                 total = fmt_bytes(tot_sz)
                 speed = "ossutil 多并发拉取中"
+            m_aria = ARIA2_PROGRESS_RE.search(line)
+            if m_aria and pct is None:
+                dl_sz, tot_sz, aria_pct, aria_spd, aria_eta = m_aria.groups()
+                pct = float(aria_pct)
+                downloaded = dl_sz
+                total = tot_sz
+                speed = f"{aria_spd}/s (SVIP 16线程)"
+                eta = aria_eta or ""
             if "Succeed count" in line or "succeed" in line.lower():
                 finished_summary = line.strip()
         return {
@@ -1014,7 +1026,13 @@ done
             vendor = t.get("vendor", "")
             status = t.get("status", "pending")
             manual_ignored = bool(t.get("manual_ignored", False))
-            has_started_dl = bool(t.get("output_dir")) or int(t.get("attempts") or 0) > 0
+            raw_t_err = (t.get("error") or "").strip()
+            baidu_active = raw_t_err.startswith("BAIDU_PULL_ACTIVE") and (remote.get("dl_proc_running") or remote.get("md5_running"))
+            if baidu_active:
+                status = "running"
+                manual_ignored = False
+                raw_t_err = ""
+            has_started_dl = baidu_active or bool(t.get("output_dir")) or int(t.get("attempts") or 0) > 0
             prog = remote.get("dl_progress", {}).get(vendor, {}) if (status == "running" or (has_started_dl and status == "failed")) else {}
             md5_info = remote.get("md5_logs", {}).get(vendor, {}) if (status == "running" or (has_started_dl and status in ("done", "failed"))) else {}
 
@@ -1034,7 +1052,7 @@ done
             mkey = t.get("source_mail_key") or task_to_mail_key.get(tid, "")
             mrec = messages_map.get(mkey) or {}
             _, notified_cst = format_mail_datetime(t.get("notified_at", ""))
-            friendly_err, raw_err_log = self._humanize_task_error(t.get("error", ""), remote.get("err_logs") or {})
+            friendly_err, raw_err_log = self._humanize_task_error(raw_t_err, remote.get("err_logs") or {})
 
             d_obj = {
                 "id": tid[:12],
@@ -1059,7 +1077,7 @@ done
                 "source_date": t.get("source_date") or mrec.get("date") or "",
                 "notified_at": notified_cst if t.get("notified_at") else "",
                 "updated_at": t.get("updated_at", ""),
-                "error": friendly_err or t.get("error", ""),
+                "error": friendly_err or raw_t_err,
                 "raw_error_log": raw_err_log,
                 "progress": prog,
                 "md5": md5_info,
