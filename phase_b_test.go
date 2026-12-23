@@ -427,21 +427,39 @@ node02                  lx-amd64       80    2   40   80 18.10 1006.2G  289.6G  
 }
 
 type fakeSGERemote struct {
-	files     map[string]string
-	qhostOut  string
-	qstatUser string
-	qstatAll  string
-	qstatJOut string
-	nextJobID int
-	submitted []string
+	files       map[string]string
+	qhostOut    string
+	qstatUser   string
+	qstatAll    string
+	qstatJOut   string
+	shareFreeGB int64
+	bamBytes    map[string]int64
+	cleanedDirs []string
+	nextJobID   int
+	submitted   []string
 }
 
 func (f *fakeSGERemote) Run(_ context.Context, cmd string, _ int) (*RunResult, error) {
 	switch {
 	case strings.Contains(cmd, "===QHOST==="):
-		out := fmt.Sprintf("===QHOST===\n%s\n===QSTAT_USER===\n%s\n===QSTAT_ALL===\n%s\n===SHARE_FREE_GB===\n6800\n===HOME_USAGE_GB===\n20\n===WORK_FREE_GB===\nnode01 1500\nnode02 1200\n",
-			f.qhostOut, f.qstatUser, f.qstatAll)
+		sf := f.shareFreeGB
+		if sf <= 0 {
+			sf = 6800
+		}
+		out := fmt.Sprintf("===QHOST===\n%s\n===QSTAT_USER===\n%s\n===QSTAT_ALL===\n%s\n===SHARE_FREE_GB===\n%d\n===HOME_USAGE_GB===\n20\n===WORK_FREE_GB===\nnode01 1500\nnode02 1200\n",
+			f.qhostOut, f.qstatUser, f.qstatAll, sf)
 		return &RunResult{RC: 0, Stdout: out}, nil
+	case strings.Contains(cmd, "-name '*.bam'") && strings.Contains(cmd, "-delete"):
+		var b int64
+		for dir, sz := range f.bamBytes {
+			if strings.Contains(cmd, "'"+dir+"'") {
+				b = sz
+				f.cleanedDirs = append(f.cleanedDirs, dir)
+				delete(f.bamBytes, dir)
+				break
+			}
+		}
+		return &RunResult{RC: 0, Stdout: fmt.Sprintf("%d\n", b)}, nil
 	case strings.Contains(cmd, "qsub "):
 		f.nextJobID++
 		f.submitted = append(f.submitted, cmd)
@@ -1564,6 +1582,88 @@ func TestShimoFeatureRefSheetAndDynamicFeatureRefCSV(t *testing.T) {
 	}
 	if meta497.FeatureRefs[0].Pattern != "5P(BC)" || meta497.FeatureRefs[1].Pattern != "5PNNNNNNNNNN(BC)NNNNNNNNN" {
 		t.Fatalf("unexpected patterns on FX497: %+v", meta497.FeatureRefs)
+	}
+}
+
+func TestAutoCleanArchivedBAMsByAgeAndWatermark(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	acfg := &AnalysisCfg{
+		ArchiveRoot:                  "/share/home/guests04/auto_deliver/results",
+		AutoCleanBAMAfterDays:        7,
+		AutoCleanBAMBelowShareFreeGB: 3400,
+	}
+	aState := &AnalysisState{
+		Version: 1,
+		Groups: map[string]*SampleGroupRecord{
+			"OLD": {
+				GroupKey:     "OLD",
+				DisplayID:    "AM3HX601",
+				Status:       analysisDone,
+				ArchiveDir:   "/share/home/guests04/auto_deliver/results/AM3HX601",
+				FinishedAt:   now.Add(-8 * 24 * time.Hour),
+				Deliverables: map[string]string{"web_summary": "/share/home/guests04/auto_deliver/results/AM3HX601/outs/web_summary.html", "bam": "/share/home/guests04/auto_deliver/results/AM3HX601/outs/possorted_genome_bam.bam"},
+			},
+			"MID": {
+				GroupKey:     "MID",
+				DisplayID:    "AM3HX602",
+				Status:       analysisDone,
+				ArchiveDir:   "/share/home/guests04/auto_deliver/results/AM3HX602",
+				FinishedAt:   now.Add(-2 * 24 * time.Hour),
+				Deliverables: map[string]string{"web_summary": "/share/home/guests04/auto_deliver/results/AM3HX602/outs/web_summary.html", "bam": "/share/home/guests04/auto_deliver/results/AM3HX602/outs/possorted_genome_bam.bam"},
+			},
+			"NEW": {
+				GroupKey:     "NEW",
+				DisplayID:    "AM3HX603",
+				Status:       analysisDone,
+				ArchiveDir:   "/share/home/guests04/auto_deliver/results/AM3HX603",
+				FinishedAt:   now.Add(-2 * time.Hour),
+				Deliverables: map[string]string{"web_summary": "/share/home/guests04/auto_deliver/results/AM3HX603/outs/web_summary.html", "bam": "/share/home/guests04/auto_deliver/results/AM3HX603/outs/possorted_genome_bam.bam"},
+			},
+			"RUNNING": {
+				GroupKey:   "RUNNING",
+				DisplayID:  "AM3HX604",
+				Status:     analysisRunning,
+				ArchiveDir: "/share/home/guests04/auto_deliver/results/AM3HX604",
+			},
+			"UNSAFE": {
+				GroupKey:   "UNSAFE",
+				DisplayID:  "BAD",
+				Status:     analysisDone,
+				ArchiveDir: "/share/home/guests04/auto_deliver/results",
+				FinishedAt: now.Add(-30 * 24 * time.Hour),
+			},
+		},
+	}
+	const gb = int64(1024 * 1024 * 1024)
+	remote := &fakeSGERemote{
+		bamBytes: map[string]int64{
+			"/share/home/guests04/auto_deliver/results/AM3HX601": 60 * gb,
+			"/share/home/guests04/auto_deliver/results/AM3HX602": 100 * gb,
+			"/share/home/guests04/auto_deliver/results/AM3HX603": 80 * gb,
+		},
+	}
+	// Start at 3300 GB (< 3400 watermark):
+	// - OLD (8d old, 60GB) cleans due to age -> free becomes 3360 GB (still < 3400!)
+	// - MID (2d old, 100GB) cleans due to low watermark -> free becomes 3460 GB (>= 3400!)
+	// - NEW (2h old) is NOT expired and free >= 3400 -> stays untouched!
+	// - RUNNING and UNSAFE (ArchiveRoot itself) stay untouched!
+	snap := &ClusterSnapshot{ShareFreeGB: 3300, HomeUsageGB: 500}
+	autoCleanArchivedBAMs(context.Background(), remote, acfg, aState, snap, now)
+
+	if aState.Groups["OLD"].BAMCleanedAt.IsZero() || aState.Groups["OLD"].Deliverables["bam"] != "" {
+		t.Fatalf("expected OLD BAM cleaned, got %+v", aState.Groups["OLD"])
+	}
+	if aState.Groups["MID"].BAMCleanedAt.IsZero() || aState.Groups["MID"].Deliverables["bam"] != "" {
+		t.Fatalf("expected MID BAM cleaned to recover watermark, got %+v", aState.Groups["MID"])
+	}
+	if !aState.Groups["NEW"].BAMCleanedAt.IsZero() || aState.Groups["NEW"].Deliverables["bam"] == "" {
+		t.Fatalf("expected NEW BAM preserved once watermark recovered, got %+v", aState.Groups["NEW"])
+	}
+	if !aState.Groups["RUNNING"].BAMCleanedAt.IsZero() || !aState.Groups["UNSAFE"].BAMCleanedAt.IsZero() {
+		t.Fatalf("expected RUNNING and UNSAFE untouched")
+	}
+	if snap.ShareFreeGB != 3460 {
+		t.Fatalf("expected snap.ShareFreeGB=3460 after freeing 160GB, got %d", snap.ShareFreeGB)
 	}
 }
 

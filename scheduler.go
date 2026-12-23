@@ -48,9 +48,11 @@ type AnalysisCfg struct {
 	MaxHomeUsageGB     int                   `yaml:"max_home_usage_gb"`
 	MinWorkFreeGB      int                   `yaml:"min_work_free_gb"`
 	DispatchWindow     string                `yaml:"dispatch_window,omitempty"`
-	ForceCellsOnGradeB int                   `yaml:"force_cells_on_grade_b,omitempty"`
-	CleanupWorkDir     bool                  `yaml:"cleanup_work_dir"`
-	MaxAttempts        int                   `yaml:"max_attempts"`
+	ForceCellsOnGradeB           int                   `yaml:"force_cells_on_grade_b,omitempty"`
+	CleanupWorkDir               bool                  `yaml:"cleanup_work_dir"`
+	AutoCleanBAMAfterDays        int                   `yaml:"auto_clean_bam_after_days,omitempty"`
+	AutoCleanBAMBelowShareFreeGB int                   `yaml:"auto_clean_bam_below_share_free_gb,omitempty"`
+	MaxAttempts                  int                   `yaml:"max_attempts"`
 	Tools              ToolPathsCfg          `yaml:"tools,omitempty"`
 	GenomeRefs         map[string]GenomeRefs `yaml:"genome_refs,omitempty"`
 }
@@ -151,6 +153,9 @@ func (a *AnalysisCfg) Validate(sshUser string) error {
 	}
 	if a.MaxNodeLoad <= 0 || a.MinNodeAvailMemGB < 0 || a.MinShareFreeGB < 0 || a.MaxHomeUsageGB < 0 || a.MinWorkFreeGB < 0 {
 		return errors.New("analysis guardrail thresholds must be non-negative")
+	}
+	if a.AutoCleanBAMAfterDays < 0 || a.AutoCleanBAMBelowShareFreeGB < 0 {
+		return errors.New("analysis auto_clean_bam thresholds must be non-negative")
 	}
 	if a.MaxAttempts < 1 || a.MaxAttempts > 10 {
 		return errors.New("analysis.max_attempts must be between 1 and 10")
@@ -729,6 +734,9 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 			return saveAll(nil)
 		}
 		reconcileActiveJobs(ctx, remote, acfg, aState, userJobs)
+		if !opts.DryRun {
+			autoCleanArchivedBAMs(ctx, remote, acfg, aState, snap, now)
+		}
 		if snap.ActiveUserJobsByNode == nil {
 			snap.ActiveUserJobsByNode = map[string]int{}
 		}
@@ -979,6 +987,7 @@ func reconcileActiveJobs(ctx context.Context, remote Remote, cfg *AnalysisCfg, a
 					}
 					if rf.Status == "done" && rf.ExitCode == 0 {
 						g.Status = analysisDone
+						g.BAMCleanedAt = time.Time{}
 						g.Error = ""
 						g.BlockedReason = ""
 						log.Printf("PHASE-B job completed group=%s job_id=%s archive=%s", g.DisplayID, g.SGEJobID, g.ArchiveDir)
@@ -1023,4 +1032,108 @@ func fetchSGEErrorReason(ctx context.Context, remote Remote, sgeBinDir, jobID st
 		return "unknown SGE error state"
 	}
 	return strings.TrimSpace(res.Stdout)
+}
+
+func isSafeChildArchiveDir(archiveRoot, targetDir string) (string, bool) {
+	root := path.Clean(strings.TrimSpace(archiveRoot))
+	target := path.Clean(strings.TrimSpace(targetDir))
+	if !path.IsAbs(root) || !path.IsAbs(target) || root == "/" || target == root {
+		return "", false
+	}
+	if strings.ContainsAny(target, "\r\n\x00") || strings.Contains(target, ".staging") || strings.Contains(target, ".tmp") {
+		return "", false
+	}
+	if !strings.HasPrefix(target, root+"/") {
+		return "", false
+	}
+	return target, true
+}
+
+// autoCleanArchivedBAMs prunes bulky *.bam and *.bam.bai files inside already-completed (done)
+// sample archive directories when either:
+//  1. FinishedAt is older than acfg.AutoCleanBAMAfterDays (when > 0), OR
+//  2. Live /share free space drops below acfg.AutoCleanBAMBelowShareFreeGB (when > 0), oldest archives first.
+//
+// Active/staging directories, raw FASTQs, and core deliverables (matrices, web_summary.html, cloupe, VDJ/ATAC outputs) are never touched.
+func autoCleanArchivedBAMs(ctx context.Context, remote Remote, acfg *AnalysisCfg, aState *AnalysisState, snap *ClusterSnapshot, now time.Time) {
+	if acfg == nil || remote == nil || aState == nil {
+		return
+	}
+	if acfg.AutoCleanBAMAfterDays <= 0 && acfg.AutoCleanBAMBelowShareFreeGB <= 0 {
+		return
+	}
+
+	var candidates []*SampleGroupRecord
+	for _, g := range aState.Groups {
+		if g == nil || g.Status != analysisDone || !g.BAMCleanedAt.IsZero() {
+			continue
+		}
+		if _, ok := isSafeChildArchiveDir(acfg.ArchiveRoot, g.ArchiveDir); !ok {
+			continue
+		}
+		candidates = append(candidates, g)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		fi, fj := candidates[i].FinishedAt, candidates[j].FinishedAt
+		if !fi.Equal(fj) {
+			return fi.Before(fj)
+		}
+		return candidates[i].GroupKey < candidates[j].GroupKey
+	})
+
+	for _, g := range candidates {
+		ageDue := acfg.AutoCleanBAMAfterDays > 0 && !g.FinishedAt.IsZero() &&
+			now.Sub(g.FinishedAt) >= time.Duration(acfg.AutoCleanBAMAfterDays)*24*time.Hour
+		spaceDue := acfg.AutoCleanBAMBelowShareFreeGB > 0 && snap != nil &&
+			snap.ShareFreeGB > 0 && snap.ShareFreeGB < int64(acfg.AutoCleanBAMBelowShareFreeGB)
+		if !ageDue && !spaceDue {
+			continue
+		}
+
+		cleanDir, ok := isSafeChildArchiveDir(acfg.ArchiveRoot, g.ArchiveDir)
+		if !ok {
+			continue
+		}
+		qDir := shellQuote(cleanDir)
+		cmd := fmt.Sprintf(
+			"if [ -d %s ]; then b=$(find %s -type f \\( -name '*.bam' -o -name '*.bam.bai' \\) -printf '%%s\\n' 2>/dev/null | awk '{s+=$1} END {print s+0}'); find %s -type f \\( -name '*.bam' -o -name '*.bam.bai' \\) -delete && printf '%%s\\n' \"$b\"; else echo 0; fi",
+			qDir, qDir, qDir,
+		)
+		res, err := remote.Run(ctx, cmd, 180)
+		if err != nil || res == nil || res.RC != 0 {
+			log.Printf("PHASE-B auto-clean BAM skipped for %s (%s): err=%v", g.DisplayID, cleanDir, err)
+			continue
+		}
+
+		var freedBytes int64
+		for _, ln := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+			if v, pErr := strconv.ParseInt(strings.TrimSpace(ln), 10, 64); pErr == nil {
+				freedBytes = v
+			}
+		}
+		g.BAMCleanedAt = now.UTC()
+		if g.Deliverables != nil {
+			delete(g.Deliverables, "bam")
+		}
+		freedGB := float64(freedBytes) / (1024 * 1024 * 1024)
+		if snap != nil && freedBytes > 0 {
+			deltaGB := freedBytes / (1024 * 1024 * 1024)
+			if deltaGB < 1 {
+				deltaGB = 1
+			}
+			snap.ShareFreeGB += deltaGB
+			if snap.HomeUsageGB > deltaGB {
+				snap.HomeUsageGB -= deltaGB
+			}
+		}
+		reasonTag := "age_expired"
+		if !ageDue && spaceDue {
+			reasonTag = "low_share_free"
+		}
+		log.Printf("PHASE-B auto-cleaned archived BAMs group=%s reason=%s freed=%.2fGB dir=%s", g.DisplayID, reasonTag, freedGB, cleanDir)
+	}
 }

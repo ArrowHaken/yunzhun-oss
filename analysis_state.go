@@ -75,6 +75,7 @@ type SampleGroupRecord struct {
 	Attempts       int                         `json:"attempts"`
 	SubmittedAt    time.Time                   `json:"submitted_at,omitempty"`
 	FinishedAt     time.Time                   `json:"finished_at,omitempty"`
+	BAMCleanedAt   time.Time                   `json:"bam_cleaned_at,omitempty"`
 	UpdatedAt      time.Time                   `json:"updated_at"`
 }
 
@@ -297,6 +298,7 @@ func (s *AnalysisState) IngestManifest(manifest RenameManifest, manifestPath str
 			group.Status = analysisWaitingLibs
 			group.Error = ""
 			group.BlockedReason = ""
+			group.BAMCleanedAt = time.Time{}
 		}
 		group.RecomputeReadiness()
 		touched++
