@@ -466,6 +466,9 @@ def detect_feature_ref_cols(row: list) -> dict:
             cols["pattern"] = i
         elif h in {"物种", "物种名称", "样本物种", "species"} and cols["species"] < 0:
             cols["species"] = i
+    # Fallback when Shimo canvas hasn't rendered cell A1 on the initial tab switch while B1/C1 matched cleanly
+    if cols["code"] < 0 and cols["name"] == 1 and cols["seq"] == 2 and len(row) > 0 and not (row[0] or "").strip():
+        cols["code"] = 0
     return cols
 
 
