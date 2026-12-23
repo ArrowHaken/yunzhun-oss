@@ -756,6 +756,8 @@ done
             pfields = pline.split()
             if len(pfields) >= 2:
                 comm_set.add(pfields[1].strip())
+        active_baidu_tids = set(re.findall(r"/\.yunzhun/([0-9a-f]{64})/baidu_[^/\s]+/pull_baidu_svip\.py", procs))
+        aria2_running = "aria2c" in comm_set
         dl_proc_running = bool(comm_set & {"obsutil", "ossutil64", "ossutil", "rayfile-c", "tosutil", "aria2c"})
         md5_running = ("md5sum" in comm_set) and not dl_proc_running
 
@@ -820,6 +822,8 @@ done
             "disks": disks,
             "home_used_gb": home_used_gb,
             "ssd_workdirs": ssd_workdirs,
+            "active_baidu_tids": active_baidu_tids,
+            "aria2_running": aria2_running,
             "md5_running": md5_running,
             "dl_proc_running": dl_proc_running,
             "dl_progress": dl_progress,
@@ -1027,7 +1031,9 @@ done
             status = t.get("status", "pending")
             manual_ignored = bool(t.get("manual_ignored", False))
             raw_t_err = (t.get("error") or "").strip()
-            baidu_active = raw_t_err.startswith("BAIDU_PULL_ACTIVE") and (remote.get("dl_proc_running") or remote.get("md5_running"))
+            baidu_active = (tid in (remote.get("active_baidu_tids") or set())) or (
+                raw_t_err.startswith("BAIDU_PULL_ACTIVE") and (remote.get("dl_proc_running") or remote.get("md5_running"))
+            )
             if baidu_active:
                 status = "running"
                 manual_ignored = False
@@ -1042,7 +1048,9 @@ done
             elif status == "done":
                 phase_a_stage = "standardized" if t.get("standardized_dir") else "verified"
             elif status == "running":
-                if remote.get("md5_running") or (prog.get("percent") is not None and prog.get("percent") >= 99.9 and not remote.get("dl_proc_running")):
+                if baidu_active:
+                    phase_a_stage = "downloading" if remote.get("aria2_running") else "verifying_md5"
+                elif remote.get("md5_running") or (prog.get("percent") is not None and prog.get("percent") >= 99.9 and not remote.get("dl_proc_running")):
                     phase_a_stage = "verifying_md5"
                 else:
                     phase_a_stage = "downloading"
@@ -1461,7 +1469,11 @@ done
                 sender = sender or d0["source_sender"] or "--"
                 mailbox = mailbox or d0["source_mailbox"] or "--"
                 raw_date = raw_date or d0["source_date"] or d0["updated_at"]
-                if not reason and decision == "accepted":
+                if d0.get("status") == "running" and decision in ("ignored_manual", "blocked", "attention"):
+                    decision = "accepted"
+                    s_str = ", ".join(d0["samples"][:5]) if d0["samples"] else "自动识别"
+                    reason = f"已接管 {d0['vendor']} 数据交付，高速拉取中（样本：{s_str}）"
+                elif not reason and decision == "accepted":
                     s_str = ", ".join(d0["samples"][:5]) if d0["samples"] else "自动识别"
                     reason = f"已接管 {d0['vendor']} 数据交付（样本：{s_str}）"
 
