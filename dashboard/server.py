@@ -59,18 +59,18 @@ OSS_PROGRESS_RE = re.compile(
 SEE_LOG_PATH_RE = re.compile(r"see\s+(/share/home/guests04/[^\s;]+?\.(?:log|txt))")
 
 SAMPLE_PREFIX_INFO = [
-    (re.compile(r"^(?:AM3)?(PHX)(\d{1,6})$"), "PHX", "HX", "10X 3端 v4（GEMX）+表面蛋白", True, "cellranger-9.0.1"),
-    (re.compile(r"^(?:AM3)?(HX)(\d{1,6})$"), "HX", "HX", "10X 3端 v4（GEMX）", True, "cellranger-9.0.1"),
-    (re.compile(r"^(?:AM3)?(PH)(\d{1,6})$"), "PH", "H", "10X 3端 v3.1+表面蛋白", False, "cellranger-7.1.0"),
-    (re.compile(r"^(?:AM3)?(H)(\d{1,6})$"), "H", "H", "10X 3端 v3.1", False, "cellranger-7.1.0"),
-    (re.compile(r"^(?:AM5)?(CFX|TFX|BFX|PFX|RFX|FX)(\d{1,6})$"), "CFX", "FX", "10X 5端 v3（GEMX）", True, "cellranger-9.0.1"),
-    (re.compile(r"^(?:AM5)?(CF|TF|BF|PF|RF|F)(\d{1,6})$"), "CF", "F", "10X 5端 v2", False, "cellranger-7.1.0"),
+    (re.compile(r"^(?:AM3)?(PHX)(\d{1,6}(?:-\d{1,2})?)$"), "PHX", "HX", "10X 3端 v4（GEMX）+表面蛋白", True, "cellranger-9.0.1"),
+    (re.compile(r"^(?:AM3)?(HX)(\d{1,6}(?:-\d{1,2})?)$"), "HX", "HX", "10X 3端 v4（GEMX）", True, "cellranger-9.0.1"),
+    (re.compile(r"^(?:AM3)?(PH)(\d{1,6}(?:-\d{1,2})?)$"), "PH", "H", "10X 3端 v3.1+表面蛋白", False, "cellranger-7.1.0"),
+    (re.compile(r"^(?:AM3)?(H)(\d{1,6}(?:-\d{1,2})?)$"), "H", "H", "10X 3端 v3.1", False, "cellranger-7.1.0"),
+    (re.compile(r"^(?:AM5)?(CFX|TFX|BFX|PFX|RFX|FX)(\d{1,6}(?:-\d{1,2})?)$"), "CFX", "FX", "10X 5端 v3（GEMX）", True, "cellranger-9.0.1"),
+    (re.compile(r"^(?:AM5)?(CF|TF|BF|PF|RF|F)(\d{1,6}(?:-\d{1,2})?)$"), "CF", "F", "10X 5端 v2", False, "cellranger-7.1.0"),
     (re.compile(r"^(MA)(\d{1,6})([AG])$"), "MA", "MA", "10X Multiome ATAC+RNA", False, "cellranger-arc-2.0.2"),
-    (re.compile(r"^(AT)(\d{1,6})$"), "AT", "AT", "10X ATAC v2", False, "cellranger-atac-2.1.0"),
-    (re.compile(r"(?i)^(Fix)(\d{1,6})$"), "Fix", "Fix", "10X Flex", False, "cellranger-9.0.1"),
+    (re.compile(r"^(AT)(\d{1,6}(?:-\d{1,2})?)$"), "AT", "AT", "10X ATAC v2", False, "cellranger-atac-2.1.0"),
+    (re.compile(r"(?i)^(Fix)(\d{1,6}(?:-\d{1,2})?)$"), "Fix", "Fix", "10X Flex", False, "cellranger-9.0.1"),
     (re.compile(r"(?i)^(20\d{6}-F)(\d{1,3})$"), "DateFlex", "DateFlex", "10X Flex", False, "cellranger-9.0.1"),
-    (re.compile(r"^(CMGI|OMGI)(\d{1,6})$"), "HUADA", "MGI", "华大 3端 C4", False, "dnbc4tools3.0"),
-    (re.compile(r"^(HAT)(\d{1,6})$"), "HAT", "HAT", "华大 ATAC", False, "huada-atac"),
+    (re.compile(r"^(CMGI|OMGI)(\d{1,6}(?:-\d{1,2})?)$"), "HUADA", "MGI", "华大 3端 C4", False, "dnbc4tools3.0"),
+    (re.compile(r"^(HAT)(\d{1,6}(?:-\d{1,2})?)$"), "HAT", "HAT", "华大 ATAC", False, "huada-atac"),
 ]
 
 SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9._-]{2,48}$")
@@ -84,6 +84,7 @@ def infer_sample_hint(sample_id: str) -> dict:
             serial = m.group(2)
             oa_id = f"{m.group(1).upper() if fam == 'DateFlex' else m.group(1)}{serial}" + (m.group(3).upper() if m.lastindex and m.lastindex >= 3 else "")
             base_id = oa_id if shimo_pfx == "DateFlex" else f"{shimo_pfx}{serial}"
+            parent_id = base_id if shimo_pfx == "DateFlex" else f"{shimo_pfx}{serial.split('-', 1)[0]}"
             return {
                 "recognized": True,
                 "kit_category": kit,
@@ -92,6 +93,7 @@ def infer_sample_hint(sample_id: str) -> dict:
                 "family": fam,
                 "oa_id": oa_id,
                 "shimo_base_id": base_id,
+                "shimo_parent_id": parent_id,
             }
     return {
         "recognized": False,
@@ -101,6 +103,7 @@ def infer_sample_hint(sample_id: str) -> dict:
         "family": "UNKNOWN",
         "oa_id": s,
         "shimo_base_id": s,
+        "shimo_parent_id": s,
     }
 
 
@@ -602,7 +605,7 @@ du -sh /share1/node-01/guests04/work/* /share1/node-02/guests04/work/* 2>/dev/nu
 echo "===GUESTS04_PROCS==="
 ps -u guests04 -o pid,comm,args --no-headers 2>/dev/null || true
 echo "===DL_LOGS==="
-for v in xingyuan novogene haplox jiema; do
+for v in xingyuan novogene haplox jiema skyseq; do
   dlog=$(ls -t /share/home/guests04/auto_deliver/raw/$v/.yunzhun/*/*/download.log /share/home/guests04/raw/$v/.yunzhun/*/*/download.log 2>/dev/null | head -n 1)
   if [ -n "$dlog" ]; then
     echo "@@VENDOR:$v@@FILE:$dlog"
@@ -749,7 +752,7 @@ done
             pfields = pline.split()
             if len(pfields) >= 2:
                 comm_set.add(pfields[1].strip())
-        dl_proc_running = bool(comm_set & {"obsutil", "ossutil64", "ossutil", "rayfile-c"})
+        dl_proc_running = bool(comm_set & {"obsutil", "ossutil64", "ossutil", "rayfile-c", "tosutil"})
         md5_running = ("md5sum" in comm_set) and not dl_proc_running
 
         dl_progress = {}
@@ -873,7 +876,7 @@ done
 
     def _lookup_local_species(self, raw_id: str, sample_meta: dict, shimo_map: dict) -> dict:
         hint = infer_sample_hint(raw_id)
-        for cand in [raw_id, hint["oa_id"], hint["shimo_base_id"]]:
+        for cand in [raw_id, hint["oa_id"], hint["shimo_base_id"], hint.get("shimo_parent_id", "")]:
             if not cand:
                 continue
             if cand in sample_meta and isinstance(sample_meta[cand], dict) and sample_meta[cand].get("species"):
@@ -905,6 +908,11 @@ done
         if ".ossutilconfig" in combined and "no such file" in combined:
             return (
                 "云端下载技术报错（非生信/样本问题）：集群账号 guests04 缺少阿里云 OSS 访问凭证文件 (/share/home/guests04/.ossutilconfig)。配置好凭证后点击「修复后重新下载」即可。",
+                log_tail or raw,
+            )
+        if "tosutil credentials not configured" in combined or ("please set ak" in combined and "configuration file" in combined):
+            return (
+                "等待集群火山云凭证就绪：/share/home/guests04/.tosutilconfig 当前仍为 tosutil 自动生成的空白模板（未填 AK/SK）。洪工将 download_user/.tosutilconfig 覆盖拷贝过来后，系统将在 2 分钟内自动开始下载，无需手动点击重试。",
                 log_tail or raw,
             )
         if any(k in combined for k in ("invalidaccesskeyid", "signaturedoesnotmatch", "accessdenied", "statuscode=403", "403 forbidden")):

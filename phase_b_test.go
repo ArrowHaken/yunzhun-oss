@@ -1667,6 +1667,100 @@ func TestAutoCleanArchivedBAMsByAgeAndWatermark(t *testing.T) {
 	}
 }
 
+func TestSkySeqVendorAndSubSampleIndependentRouting(t *testing.T) {
+	// 1. Foxmail empty-top forward + SkySeq CSV attachment ("样本编号,外部样本编号,子文库,index,数据产量（Gb）")
+	csvBody := "样本编号,外部样本编号,子文库,index,数据产量（Gb）,测序平台,数据传输路径\n" +
+		"JZ26356490,AM5CFX506-1,AM5CFX506-1,TACGCGAG-ATTTGCCC,132.27,真迈SURFSeq Q,tos://skyseq-product-tos/C2101121529294421883/YZKJ-20261218-L-01-2026-12-230720\n" +
+		"JZ26356491,AM5CFX506-2,AM5CFX506-2,CCGATGAA-GTTTGTTT,145.78,真迈SURFSeq Q,tos://skyseq-product-tos/C2101121529294421883/YZKJ-20261218-L-01-2026-12-230720\n"
+	mail := &Mail{
+		Subject:      "Fw: 【闪测商城】您的订单YZKJ-20261218-L-01样本原始数据传输已就绪",
+		SenderDomain: "example.com",
+		BodyText: " \n\n\n发件人： Notification\n发送时间： 2026-12-23 07:34\n主题： 【闪测商城】您的订单YZKJ-20261218-L-01样本原始数据传输已就绪\n" +
+			"本次下机数据路径：\ntos://skyseq-product-tos/C2101121529294421883/YZKJ-20261218-L-01-2026-12-230720\n" +
+			"JZ26356490 AM5CFX506-1 100.0 132.27\nJZ26356491 AM5CFX506-2 100.0 145.78\n",
+		Attachments: []Attachment{
+			{Filename: "DQR-YZKJ-20261218-L-01.csv", ContentType: "text/csv", Data: []byte(csvBody)},
+		},
+	}
+	vendors := map[string]*VendorCfg{
+		"skyseq": {
+			Enabled:         true,
+			SenderDomains:   []string{"skyseq.com", "example.com"},
+			BucketAllowlist: []string{"skyseq-product-tos"},
+			Server: VendorServerCfg{
+				DownloadRoot: "/share/home/guests04/auto_deliver/raw/skyseq",
+				Tosutil:      "/share/home/download_user/tools/tosutil",
+				MD5File:      "MD5.txt",
+				VerifySubdir: "auto",
+				AutoRename:   true,
+			},
+		},
+	}
+	groups, err := ClassifyAll(mail, vendors)
+	if err != nil || len(groups) != 1 || groups[0].Vendor != "skyseq" {
+		t.Fatalf("ClassifyAll skyseq failed: groups=%+v err=%v", groups, err)
+	}
+	meta := ParseMailMetadata(mail)
+	if len(meta.UnknownSamples) != 0 || len(meta.Samples) != 2 {
+		t.Fatalf("expected 2 clean samples and 0 unknown samples (JZ internal IDs must be ignored), got samples=%+v unknown=%+v", meta.Samples, meta.UnknownSamples)
+	}
+	if meta.EstimatedGB < 278.0 || meta.EstimatedGB > 278.1 {
+		t.Fatalf("expected EstimatedGB=278.05, got %.2f", meta.EstimatedGB)
+	}
+
+	// 2. SkySeq FASTQ naming: Sample_JZ26356490-AM5CFX506-1-AM5CFX506-1/JZ26356490-AM5CFX506-1-AM5CFX506-1_combined_R1/R2.fastq.gz
+	entries, _, err := BuildRenamePlan([]string{
+		"YZKJ-20261218-L-01-2026-12-230720/Sample_JZ26356490-AM5CFX506-1-AM5CFX506-1/JZ26356490-AM5CFX506-1-AM5CFX506-1_combined_R1.fastq.gz",
+		"YZKJ-20261218-L-01-2026-12-230720/Sample_JZ26356490-AM5CFX506-1-AM5CFX506-1/JZ26356490-AM5CFX506-1-AM5CFX506-1_combined_R2.fastq.gz",
+		"YZKJ-20261218-L-01-2026-12-230720/Sample_JZ26356491-AM5CFX506-2-AM5CFX506-2/JZ26356491-AM5CFX506-2-AM5CFX506-2_combined_R1.fastq.gz",
+		"YZKJ-20261218-L-01-2026-12-230720/Sample_JZ26356491-AM5CFX506-2-AM5CFX506-2/JZ26356491-AM5CFX506-2-AM5CFX506-2_combined_R2.fastq.gz",
+	})
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("BuildRenamePlan failed: entries=%d err=%v", len(entries), err)
+	}
+
+	// 3. Ingest into AnalysisState -> must form TWO independent groups (5GEMX-506-1 & 5GEMX-506-2),
+	//    inherit Mouse species from parent FX506 in Shimo while honoring local expected_roles=["gex"] override!
+	aState := &AnalysisState{Version: 1, IngestedManifest: map[string]time.Time{}, Groups: map[string]*SampleGroupRecord{}}
+	_, err = aState.IngestManifest(RenameManifest{
+		Version:     1,
+		TaskID:      "t_skyseq",
+		Vendor:      "skyseq",
+		DeliveryDir: "/share/home/guests04/auto_deliver/raw/skyseq/deliveries/t_skyseq/att1",
+		Entries:     entries,
+	}, "/tmp/m1.json")
+	if err != nil || len(aState.Groups) != 2 {
+		t.Fatalf("expected 2 independent groups, got %d err=%v", len(aState.Groups), err)
+	}
+	shimoProv, err := ParseShimoTableBytes("shimo.tsv", []byte("测序标号\t物种名称\t建库类型\t预期文库\t客户单位\t样品名称\nFX506\t小鼠\tGEM-X 5'+TB\tbcr,gex,tcr\t中肿\tA678+\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	localProv := &LocalMetadataProvider{
+		byKey: map[string]SampleMetadata{
+			"AM5CFX506-1": {SampleID: "AM5CFX506-1", ExpectedRoles: []string{"gex"}},
+			"AM5CFX506-2": {SampleID: "AM5CFX506-2", ExpectedRoles: []string{"gex"}},
+		},
+	}
+	chained := &ChainedMetadataProvider{Providers: []MetadataProvider{localProv, shimoProv}}
+	for _, gk := range []string{"5GEMX-506-1", "5GEMX-506-2"} {
+		g := aState.Groups[gk]
+		if g == nil {
+			t.Fatalf("missing group %s", gk)
+		}
+		rawID, oaID := g.PrimarySampleIDs()
+		m, ok, err := chained.Lookup(context.Background(), rawID, oaID)
+		if err != nil || !ok {
+			t.Fatalf("lookup %s failed: ok=%v err=%v", gk, ok, err)
+		}
+		g.Metadata = &m
+		g.RecomputeReadiness()
+		if g.Status != analysisReady || g.Metadata.Species != "Mus_musculus" {
+			t.Fatalf("group %s expected ready Mouse GEX-only, got status=%s species=%q missing=%v", gk, g.Status, g.Metadata.Species, g.MissingRoles)
+		}
+	}
+}
+
 
 
 

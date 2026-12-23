@@ -62,6 +62,8 @@ type VendorServerCfg struct {
 	OssDirKey             string   `yaml:"oss_dir_key"`
 	Obsutil               string   `yaml:"obsutil"`
 	ObsEndpoint           string   `yaml:"obs_endpoint,omitempty" json:"ObsEndpoint,omitempty"`
+	Tosutil               string   `yaml:"tosutil,omitempty" json:"Tosutil,omitempty"`
+	TosutilConfig         string   `yaml:"tosutil_config,omitempty" json:"TosutilConfig,omitempty"`
 	Rayfile               string   `yaml:"rayfile,omitempty" json:"Rayfile,omitempty"`
 	AllowedHosts          []string `yaml:"allowed_hosts,omitempty" json:"AllowedHosts,omitempty"`
 	UseMailCredentials    bool     `yaml:"use_mail_credentials,omitempty" json:"UseMailCredentials,omitempty"`
@@ -197,7 +199,7 @@ func (c *Config) Validate() error {
 			continue
 		}
 		enabled++
-		if name != "novogene" && name != "xingyuan" && name != "haplox" && name != "jiema" {
+		if name != "novogene" && name != "xingyuan" && name != "haplox" && name != "jiema" && name != "skyseq" {
 			return fmt.Errorf("unknown vendor %s", name)
 		}
 		for _, domain := range append(append([]string(nil), v.SenderDomains...), v.AllowForwardDomains...) {
@@ -220,7 +222,7 @@ func (c *Config) Validate() error {
 		if s.Ossutil != "" && (!isOSSVendor || s.TemplateConfig != "" || s.RunScript != "") {
 			return errors.New("ossutil requires novogene/jiema and cannot be combined with template_config/run_script")
 		}
-		if s.Ossutil == "" && name != "haplox" && !path.IsAbs(s.Workdir) {
+		if s.Ossutil == "" && name != "haplox" && name != "skyseq" && !path.IsAbs(s.Workdir) {
 			return fmt.Errorf("%s workdir must be absolute", name)
 		}
 		if s.VerifySubdir == "" {
@@ -272,13 +274,25 @@ func (c *Config) Validate() error {
 					return fmt.Errorf("haplox invalid allowed_hosts entry %q", h)
 				}
 			}
+		case "skyseq":
+			root := s.DownloadRoot
+			if root == "" {
+				root = s.Workdir
+			}
+			if !path.IsAbs(root) {
+				return errors.New("skyseq requires an absolute download_root or workdir")
+			}
+			if s.Tosutil == "" {
+				s.Tosutil = "tosutil"
+			}
 		}
 		if s.MD5File != "" && !safeRelative(s.MD5File) {
 			return fmt.Errorf("%s invalid md5_file", name)
 		}
-		if strings.ContainsAny(s.MD5CheckScript+s.Obsutil+s.Ossutil+s.OssutilConfig+s.Rayfile, "\r\n\x00") ||
+		if strings.ContainsAny(s.MD5CheckScript+s.Obsutil+s.Ossutil+s.OssutilConfig+s.Tosutil+s.TosutilConfig+s.Rayfile, "\r\n\x00") ||
 			(s.MD5CheckScript != "" && !path.IsAbs(s.MD5CheckScript) && !strings.HasPrefix(s.MD5CheckScript, "~/")) ||
-			(s.OssutilConfig != "" && !path.IsAbs(s.OssutilConfig) && !strings.HasPrefix(s.OssutilConfig, "~/")) {
+			(s.OssutilConfig != "" && !path.IsAbs(s.OssutilConfig) && !strings.HasPrefix(s.OssutilConfig, "~/")) ||
+			(s.TosutilConfig != "" && !path.IsAbs(s.TosutilConfig) && !strings.HasPrefix(s.TosutilConfig, "~/")) {
 			return errors.New("invalid remote executable path")
 		}
 	}

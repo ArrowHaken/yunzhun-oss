@@ -32,36 +32,36 @@ type samplePrefixRule struct {
 // Ordered from most specific prefix to shortest to avoid partial matches.
 var samplePrefixRules = []samplePrefixRule{
 	// 10x 3' v4 (GEMX) + protein / GEX
-	{regexp.MustCompile(`^(?:AM3)?(PHX)(\d{1,6})$`), "PHX", "10X 3端 v4（GEMX）+表面蛋白", "protein", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM3)?(HX)(\d{1,6})$`), "HX", "10X 3端 v4（GEMX）", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM3)?(PHX)(\d{1,6}(?:-\d{1,2})?)$`), "PHX", "10X 3端 v4（GEMX）+表面蛋白", "protein", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM3)?(HX)(\d{1,6}(?:-\d{1,2})?)$`), "HX", "10X 3端 v4（GEMX）", "gex", "10x", ""},
 	// 10x 3' v3.1 + protein / GEX
-	{regexp.MustCompile(`^(?:AM3)?(PH)(\d{1,6})$`), "PH", "10X 3端 v3.1+表面蛋白", "protein", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM3)?(H)(\d{1,6})$`), "H", "10X 3端 v3.1", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM3)?(PH)(\d{1,6}(?:-\d{1,2})?)$`), "PH", "10X 3端 v3.1+表面蛋白", "protein", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM3)?(H)(\d{1,6}(?:-\d{1,2})?)$`), "H", "10X 3端 v3.1", "gex", "10x", ""},
 	// 10x 5' v3 (GEMX)
-	{regexp.MustCompile(`^(?:AM5)?(CFX)(\d{1,6})$`), "CFX", "10X 5端 v3（GEMX）", "gex", "10x", ""},
-	{regexp.MustCompile(`^(?:AM5)?(TFX)(\d{1,6})$`), "TFX", "10X 5端 v3（GEMX）+TCR", "tcr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(BFX)(\d{1,6})$`), "BFX", "10X 5端 v3（GEMX）+BCR", "bcr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(PFX)(\d{1,6})$`), "PFX", "10X 5端 v3（GEMX）+表面蛋白", "protein", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(RFX)(\d{1,6})$`), "RFX", "10X 5端 v3（GEMX）+CRISPR", "crispr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(FX)(\d{1,6})$`), "FX", "10X 5端 v3（GEMX）", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM5)?(CFX)(\d{1,6}(?:-\d{1,2})?)$`), "CFX", "10X 5端 v3（GEMX）", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM5)?(TFX)(\d{1,6}(?:-\d{1,2})?)$`), "TFX", "10X 5端 v3（GEMX）+TCR", "tcr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(BFX)(\d{1,6}(?:-\d{1,2})?)$`), "BFX", "10X 5端 v3（GEMX）+BCR", "bcr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(PFX)(\d{1,6}(?:-\d{1,2})?)$`), "PFX", "10X 5端 v3（GEMX）+表面蛋白", "protein", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(RFX)(\d{1,6}(?:-\d{1,2})?)$`), "RFX", "10X 5端 v3（GEMX）+CRISPR", "crispr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(FX)(\d{1,6}(?:-\d{1,2})?)$`), "FX", "10X 5端 v3（GEMX）", "gex", "10x", ""},
 	// 10x 5' v2
-	{regexp.MustCompile(`^(?:AM5)?(CF)(\d{1,6})$`), "CF", "10X 5端 v2", "gex", "10x", ""},
-	{regexp.MustCompile(`^(?:AM5)?(TF)(\d{1,6})$`), "TF", "10X 5端 v2+TCR", "tcr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(BF)(\d{1,6})$`), "BF", "10X 5端 v2+BCR", "bcr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(PF)(\d{1,6})$`), "PF", "10X 5端 v2+表面蛋白", "protein", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(RF)(\d{1,6})$`), "RF", "10X 5端 v2+CRISPR", "crispr", "10x", "gex"},
-	{regexp.MustCompile(`^(?:AM5)?(F)(\d{1,6})$`), "F", "10X 5端 v2", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM5)?(CF)(\d{1,6}(?:-\d{1,2})?)$`), "CF", "10X 5端 v2", "gex", "10x", ""},
+	{regexp.MustCompile(`^(?:AM5)?(TF)(\d{1,6}(?:-\d{1,2})?)$`), "TF", "10X 5端 v2+TCR", "tcr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(BF)(\d{1,6}(?:-\d{1,2})?)$`), "BF", "10X 5端 v2+BCR", "bcr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(PF)(\d{1,6}(?:-\d{1,2})?)$`), "PF", "10X 5端 v2+表面蛋白", "protein", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(RF)(\d{1,6}(?:-\d{1,2})?)$`), "RF", "10X 5端 v2+CRISPR", "crispr", "10x", "gex"},
+	{regexp.MustCompile(`^(?:AM5)?(F)(\d{1,6}(?:-\d{1,2})?)$`), "F", "10X 5端 v2", "gex", "10x", ""},
 	// 10x Multiome ATAC+RNA
 	{regexp.MustCompile(`^(MA)(\d{1,6})([AG])$`), "MA", "10X Multiome ATAC+RNA", "multiome", "10x", ""},
 	// 10x ATAC v2
-	{regexp.MustCompile(`^(AT)(\d{1,6})$`), "AT", "10X ATAC v2", "atac", "10x", ""},
+	{regexp.MustCompile(`^(AT)(\d{1,6}(?:-\d{1,2})?)$`), "AT", "10X ATAC v2", "atac", "10x", ""},
 	// 10x Flex (case-insensitive Fix or date-prefixed Flex batch e.g. 20261207-F1, 20261210-F1)
-	{regexp.MustCompile(`^(?i)(Fix)(\d{1,6})$`), "Fix", "10X Flex", "flex", "10x", ""},
+	{regexp.MustCompile(`^(?i)(Fix)(\d{1,6}(?:-\d{1,2})?)$`), "Fix", "10X Flex", "flex", "10x", ""},
 	{regexp.MustCompile(`(?i)^(20\d{6}-F)(\d{1,3})$`), "DateFlex", "10X Flex", "flex", "10x", ""},
 	// Huada (BGI/MGI) 3' C4 cDNA + oligo & ATAC
-	{regexp.MustCompile(`^(CMGI)(\d{1,6})$`), "CMGI", "华大3端", "huada_cdna", "huada", "huada_oligo"},
-	{regexp.MustCompile(`^(OMGI)(\d{1,6})$`), "OMGI", "华大3端", "huada_oligo", "huada", "huada_cdna"},
-	{regexp.MustCompile(`^(HAT)(\d{1,6})$`), "HAT", "华大ATAC", "huada_atac", "huada", ""},
+	{regexp.MustCompile(`^(CMGI)(\d{1,6}(?:-\d{1,2})?)$`), "CMGI", "华大3端", "huada_cdna", "huada", "huada_oligo"},
+	{regexp.MustCompile(`^(OMGI)(\d{1,6}(?:-\d{1,2})?)$`), "OMGI", "华大3端", "huada_oligo", "huada", "huada_cdna"},
+	{regexp.MustCompile(`^(HAT)(\d{1,6}(?:-\d{1,2})?)$`), "HAT", "华大ATAC", "huada_atac", "huada", ""},
 }
 
 // ParseSampleCode parses a Yunzhun sample/library ID (with or without AM3/AM5 prefix).
@@ -185,10 +185,25 @@ func (s SampleCodeInfo) ShimoBaseID() string {
 	}
 }
 
+// ShimoParentBaseID strips an optional "-<subnum>" sub-library suffix (e.g. FX506-1 -> FX506)
+// when a split sub-library inherits species/client metadata from its parent Shimo row.
+func (s SampleCodeInfo) ShimoParentBaseID() string {
+	base := s.ShimoBaseID()
+	if s.Prefix == "DateFlex" {
+		return base
+	}
+	if idx := strings.IndexByte(s.Serial, '-'); idx > 0 {
+		parent := s
+		parent.Serial = s.Serial[:idx]
+		return parent.ShimoBaseID()
+	}
+	return base
+}
+
 // sampleTokenPattern finds vendor-style Yunzhun sample IDs in email text or tables.
 // Serial numbers are bounded to 1-6 digits so concatenated plain-text table cells
 // (e.g. AM5CFX486691586224 from missing spaces between Sample and Raw_Read) are rejected.
-var sampleTokenPattern = regexp.MustCompile(`\b(?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}\b|\bMA\d{1,6}[AG]\b|(?i)\b20\d{6}-F\d{1,3}\b`)
+var sampleTokenPattern = regexp.MustCompile(`\b(?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}(?:-\d{1,2})?\b|\bMA\d{1,6}[AG]\b|(?i)\b20\d{6}-F\d{1,3}\b`)
 
 // ExtractSampleCodes extracts deduplicated Yunzhun sample codes in appearance order.
 func ExtractSampleCodes(text string) []SampleCodeInfo {

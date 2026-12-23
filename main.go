@@ -326,7 +326,7 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 			continue
 		}
 		if !t.ManualIgnored && t.Status == taskBlocked {
-			if strings.Contains(t.Error, "missing transient ") {
+			if strings.Contains(t.Error, "missing transient ") || strings.Contains(t.Error, "tosutil credentials not configured in .tosutilconfig") {
 				t.Status = taskPending
 				t.Attempts = 0
 				t.Error = ""

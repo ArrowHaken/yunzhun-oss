@@ -289,7 +289,7 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 	}
 	destination := resultDir(t, s, id)
 	metadata := path.Join(root, ".yunzhun", t.ID, id)
-	useIncoming := s.Ossutil != "" || t.Vendor == "haplox"
+	useIncoming := s.Ossutil != "" || t.Vendor == "haplox" || t.Vendor == "skyseq"
 	incomingDir := path.Join(metadata, "incoming")
 
 	verifySettings := s
@@ -317,7 +317,7 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 	}
 	if t.Vendor == "xingyuan" {
 		job.WriteString("mkdir -p -- \"$destination\"\ncd -- \"$destination\"\n")
-	} else if t.Vendor == "haplox" {
+	} else if t.Vendor == "haplox" || t.Vendor == "skyseq" {
 		fmt.Fprintf(&job, "incoming=%s\nmkdir -p -- \"$incoming\"\ncd -- \"$meta\"\n", shellQuote(incomingDir))
 	} else if s.Ossutil == "" {
 		fmt.Fprintf(&job, "cd -- %s\n", shellQuote(s.Workdir))
@@ -363,6 +363,19 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 		fmt.Fprintf(&job, "ray_pass=%s\n", shellQuote(t.Creds.RayPassword))
 		download = fmt.Sprintf("%s -a %s -P %d -u %s -w \"$ray_pass\" -no-meta -symbolic-links follow -retry 30 -retrytimeout 30 -o download -s %s -d %s",
 			remotePath(s.Rayfile), shellQuote(t.Creds.RayHost), t.Creds.RayPort, shellQuote(t.Creds.RayUser), shellQuote(t.Creds.RayRemoteDir), shellQuote(incomingDir))
+	case t.Vendor == "skyseq":
+		tosPrefix := strings.TrimRight(address, "/") + "/"
+		tosConfCheck := "\"$HOME/.tosutilconfig\""
+		confFlag := ""
+		if strings.TrimSpace(s.TosutilConfig) != "" {
+			tosConfCheck = remotePath(s.TosutilConfig)
+			confFlag = " -conf=" + remotePath(s.TosutilConfig)
+		}
+		// CRITICAL (verified on Yunzhun master01): tosutil exits 0 with "Warn: Please set ak in the configuration file!"
+		// when .tosutilconfig is a blank auto-generated template; reject blank/missing config explicitly before running!
+		fmt.Fprintf(&job, "if [ ! -s %s ] || grep -q 'Provide your access key' %s 2>/dev/null; then echo 'tosutil credentials not configured in .tosutilconfig (still blank template)' >&2; exit 72; fi\n", tosConfCheck, tosConfCheck)
+		download = fmt.Sprintf("(%s cp %s %s -r%s && ! grep -q 'Please set ak in the configuration file' \"$meta/download.log\")",
+			remotePath(s.Tosutil), shellQuote(tosPrefix), shellQuote(incomingDir), confFlag)
 	default:
 		return "", fmt.Errorf("unsupported vendor %s", t.Vendor)
 	}
@@ -370,8 +383,8 @@ func taskScriptWithRuntime(t *Task, s VendorServerCfg, rt RuntimeCfg, address, c
 	fmt.Fprintf(&job, "if %s >\"$meta/download.log\" 2>&1; then :; else %secho \"download failed; see $meta/download.log\" >&2; exit 70; fi\n", download, cleanupIncoming)
 
 	if s.MD5File == "" {
-		if t.Vendor == "haplox" {
-			// Publish haplox incoming directory atomically into isolated destination.
+		if t.Vendor == "haplox" || t.Vendor == "skyseq" {
+			// Publish incoming directory atomically into isolated destination.
 			job.WriteString("mkdir -p -- \"$(dirname -- \"$destination\")\"\nif test -e \"$destination\"; then echo 'result destination already exists' >&2; exit 65; fi\nmv -- \"$incoming\" \"$destination\"\n")
 		}
 		writeStaleAttemptCleanupScript(&job, s, t.ID)

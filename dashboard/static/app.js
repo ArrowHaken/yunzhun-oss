@@ -12,6 +12,7 @@
     novogene: "诺禾致源 · 阿里云 OSS",
     haplox: "海普洛斯 · Rayfile 高速传输",
     jiema: "解码生物 · 阿里云 OSS",
+    skyseq: "闪测商城 · 火山云 TOS",
     local: "集群本地标准化清单",
   };
 

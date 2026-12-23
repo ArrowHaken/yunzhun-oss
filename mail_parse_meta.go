@@ -140,15 +140,19 @@ func skipImmediateHeaderBlock(s string) int {
 }
 
 // cutNestedQuotedReply finds a nested reply header block (From + Date/Time + Subject within ~10 lines)
-// after the main body has started and truncates everything from that quote boundary onward.
+// after real active message body text has started and truncates everything from that quote boundary onward.
+// When the header block is at the very top of the body (only preceded by whitespace, e.g. Foxmail forwards
+// without a "--- 原始邮件 ---" banner), it is preserved as the top-level forwarded message itself.
 func cutNestedQuotedReply(s string) string {
 	lines := strings.Split(s, "\n")
 	offset := 0
-	for i, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		t := strings.TrimSpace(strings.ReplaceAll(html.UnescapeString(line), "\u00a0", " "))
-		if i > 0 && replyFromLineRe.MatchString(t) {
+		if replyFromLineRe.MatchString(t) {
 			// Look ahead up to 12 non-empty lines for both time/date and subject lines.
 			hasTime, hasSubj := false, false
+			subjIdx := i
 			nonEmpty := 0
 			for j := i + 1; j < len(lines) && nonEmpty < 12; j++ {
 				lt := strings.TrimSpace(strings.ReplaceAll(html.UnescapeString(lines[j]), "\u00a0", " "))
@@ -161,9 +165,19 @@ func cutNestedQuotedReply(s string) string {
 				}
 				if replySubjectLineRe.MatchString(lt) {
 					hasSubj = true
+					subjIdx = j
 				}
 			}
 			if hasTime && hasSubj {
+				before := strings.TrimSpace(strings.ReplaceAll(html.UnescapeString(s[:offset]), "\u00a0", " "))
+				if before == "" {
+					// Top-level Foxmail forward header with no preceding message text: advance past Subject line!
+					for k := i; k <= subjIdx; k++ {
+						offset += len(lines[k]) + 1
+					}
+					i = subjIdx
+					continue
+				}
 				return strings.TrimSpace(s[:offset])
 			}
 		}
@@ -664,14 +678,20 @@ func extractSamplesAndGBFromRows(rows [][]string) (float64, []SampleCodeInfo, []
 	}
 	gbCol := -1
 	sampleCol := -1
+	externalSampleCol := -1
 	for idx, h := range rows[0] {
 		lh := strings.ToLower(strings.TrimSpace(h))
-		if strings.Contains(lh, "raw_base(g)") || strings.Contains(lh, "raw_yield(g)") {
+		if strings.Contains(lh, "raw_base(g)") || strings.Contains(lh, "raw_yield(g)") || strings.Contains(lh, "数据产量") {
 			gbCol = idx
 		}
-		if lh == "sample" || lh == "sample_id" || lh == "sampleid" || lh == "样品名称" || lh == "样本编号" || lh == "文库编号" {
+		if lh == "外部样本编号" || lh == "送样样本编号" || lh == "客户样本编号" {
+			externalSampleCol = idx
+		} else if lh == "sample" || lh == "sample_id" || lh == "sampleid" || lh == "样品名称" || lh == "样本编号" || lh == "文库编号" {
 			sampleCol = idx
 		}
+	}
+	if externalSampleCol >= 0 {
+		sampleCol = externalSampleCol
 	}
 	var totalGB float64
 	var samples []SampleCodeInfo

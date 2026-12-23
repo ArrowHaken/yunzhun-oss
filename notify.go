@@ -401,6 +401,8 @@ func vendorDisplayName(v string) string {
 		return "海普洛斯 (Rayfile)"
 	case "jiema":
 		return "解码生物 (阿里云 OSS)"
+	case "skyseq":
+		return "闪测商城 (火山云 TOS)"
 	default:
 		return v
 	}

@@ -18,7 +18,7 @@ type Classified struct {
 }
 
 var trailingCut = `.,;:)，。；）"'`
-var storagePattern = regexp.MustCompile(`(?i)(?:oss|obs)://[^\s<>"'，。；（）]+`)
+var storagePattern = regexp.MustCompile(`(?i)(?:oss|obs|tos)://[^\s<>"'，。；（）]+`)
 var bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}$`)
 var objectPathPattern = regexp.MustCompile(`^[A-Za-z0-9._~%/-]*$`)
 
@@ -51,7 +51,7 @@ func normalizeAddress(vendor, address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	expected := map[string]string{"novogene": "oss", "jiema": "oss", "xingyuan": "obs"}[vendor]
+	expected := map[string]string{"novogene": "oss", "jiema": "oss", "xingyuan": "obs", "skyseq": "tos"}[vendor]
 	if expected == "" || u.Scheme != expected || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" || !bucketPattern.MatchString(u.Host) {
 		return "", fmt.Errorf("invalid %s storage URI", vendor)
 	}
@@ -76,7 +76,7 @@ func sourceAddresses(m *Mail) map[string]bool {
 	out := map[string]bool{}
 	evidence, _ := activeMailEvidence(m)
 	for _, a := range ExtractAddresses(evidence, []string{storagePattern.String()}) {
-		for _, v := range []string{"novogene", "xingyuan"} {
+		for _, v := range []string{"novogene", "xingyuan", "skyseq"} {
 			if normalized, err := normalizeAddress(v, a); err == nil {
 				out[normalized] = true
 			}
@@ -179,6 +179,22 @@ func ClassifyAll(m *Mail, vendors map[string]*VendorCfg) ([]Classified, error) {
 				return nil, fmt.Errorf("sender domain is not allowed for xingyuan")
 			}
 			add("xingyuan", norm)
+		case strings.HasPrefix(lower, "tos://"):
+			norm, err := normalizeAddress("skyseq", a)
+			if err != nil {
+				return nil, fmt.Errorf("malformed storage URI in email: %q", a)
+			}
+			v := vendors["skyseq"]
+			if v == nil || !v.Enabled {
+				return nil, fmt.Errorf("delivery URI belongs to disabled vendor skyseq")
+			}
+			if !bucketAllowed(v, norm) {
+				return nil, fmt.Errorf("TOS URI %q bucket is not in skyseq bucket_allowlist", norm)
+			}
+			if !senderAllowedForMail(v, m.SenderDomain, origDomain) {
+				return nil, fmt.Errorf("sender domain is not allowed for skyseq")
+			}
+			add("skyseq", norm)
 		case strings.HasPrefix(lower, "oss://"):
 			norm, err := normalizeAddress("novogene", a)
 			if err != nil {

@@ -192,24 +192,28 @@ def derive_shimo_lookup_candidates(raw_id: str) -> list:
 
     # Strip AM3 / AM5 leading lab tag
     core = re.sub(r"^AM[35]", "", s)
-    # 5' library prefixes CFX/TFX/BFX/PFX -> FX; CF/TF/BF/PF -> F
-    m5 = re.match(r"^[CTBP](FX?\d{1,6})$", core)
+    # 5' library prefixes CFX/TFX/BFX/PFX -> FX; CF/TF/BF/PF -> F (supports optional -1/-2 sub-library suffix)
+    m5 = re.match(r"^[CTBP](FX?\d{1,6}(?:-\d{1,2})?)$", core)
     if m5:
         add(m5.group(1))
+        add(re.sub(r"-\d{1,2}$", "", m5.group(1)))
     # 3' protein/CRISPR prefix PHX/CHX -> HX; PH/CH -> H
-    m3 = re.match(r"^[PC](HX?\d{1,6})$", core)
+    m3 = re.match(r"^[PC](HX?\d{1,6}(?:-\d{1,2})?)$", core)
     if m3:
         add(m3.group(1))
+        add(re.sub(r"-\d{1,2}$", "", m3.group(1)))
     # Huada CMGI/OMGI -> MGI
-    mh = re.match(r"^[CO](MGI\d{1,6})$", s)
+    mh = re.match(r"^[CO](MGI\d{1,6}(?:-\d{1,2})?)$", s)
     if mh:
         add(mh.group(1))
+        add(re.sub(r"-\d{1,2}$", "", mh.group(1)))
     # Multiome MA18A/MA18G -> MA18
     mm = re.match(r"^(MA\d{1,6})[AG]$", s)
     if mm:
         add(mm.group(1))
 
     add(core)
+    add(re.sub(r"-\d{1,2}$", "", core))
     add(s)
     return out
 

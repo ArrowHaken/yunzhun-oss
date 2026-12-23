@@ -53,8 +53,8 @@ var (
 	laneFastqRe = regexp.MustCompile(`^(.+?)(?:-[ATGC]+)?(?:_S\d+)?_L(\d{1,3})_(R?[12]|I[12])(?:_\d{3})?\.(?:fastq|fq)\.gz$`)
 	// Simple Novogene / Haplox / Huada single-lane: AM3HX599-1.fq.gz, AM5CFX499_R1_001.fastq.gz, OMGI1099_R2_001.fastq.gz
 	simpleFastqRe = regexp.MustCompile(`^(.+?)[_-](R?[12]|I[12])(?:_\d{3})?\.(?:fastq|fq)\.gz$`)
-	// Embedded Yunzhun sample ID inside a broader filename stem
-	embeddedSampleRe = regexp.MustCompile(`(?i)(?:^|[_\-])((?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}|MA\d{1,6}[AG]|20\d{6}-F\d{1,3})(?:$|[_\-])`)
+	// Embedded Yunzhun sample ID inside a broader filename stem (e.g. JZ26356490-AM5CFX506-1-AM5CFX506-1_combined)
+	embeddedSampleRe = regexp.MustCompile(`(?i)(?:^|[_\-])((?:AM3(?:PHX|HX|PH|H)|AM5(?:CFX|TFX|BFX|PFX|RFX|FX|CF|TF|BF|PF|RF|F)|CMGI|OMGI|HAT|Fix|AT)\d{1,6}(?:-\d{1,2})?|MA\d{1,6}[AG]|20\d{6}-F\d{1,3})(?:$|[_\-])`)
 )
 
 func isFastqFilename(name string) bool {

@@ -152,6 +152,7 @@ func candidateSampleLookupKeys(rawID, oaID string) []string {
 		if info, ok := ParseSampleCode(seed); ok {
 			add(info.OANormalizedID)
 			add(info.ShimoBaseID())
+			add(info.ShimoParentBaseID())
 		}
 	}
 	return out
