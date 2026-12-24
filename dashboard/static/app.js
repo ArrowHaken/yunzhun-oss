@@ -474,12 +474,18 @@
         </div>
       `;
     } else if (d.status === "blocked") {
-      stageBadge = `<span class="badge badge-warn">⚠️ 陌生样本号安全暂停</span>`;
+      const isDiskHold = (d.error || "").includes("磁盘安全护栏");
+      const hasUnknown = d.unknown_samples && d.unknown_samples.length > 0;
+      stageBadge = isDiskHold
+        ? `<span class="badge badge-warn">⏸️ 磁盘空间不足 · 清理后自动续跑</span>`
+        : hasUnknown
+        ? `<span class="badge badge-warn">⚠️ 陌生样本号安全暂停</span>`
+        : `<span class="badge badge-warn">⚠️ 下载阻断待处理</span>`;
       statusLine = d.error || "检测到不确定编号，等待人工确认";
       actionBtns = `
         <div class="topbar-actions" style="margin-top:8px">
           <button class="btn btn-sm btn-ghost btn-task-action" data-task="${esc(d.full_id)}" data-action="ignore" type="button">忽略此批次</button>
-          <button class="btn btn-sm btn-warn btn-task-action" data-task="${esc(d.full_id)}" data-action="release" type="button">确认放行下载</button>
+          <button class="btn btn-sm btn-warn btn-task-action" data-task="${esc(d.full_id)}" data-action="release" type="button">${isDiskHold ? "立即重试下载" : "确认放行下载"}</button>
         </div>
       `;
     }

@@ -488,3 +488,142 @@ func TestTransientCredsAutoRehydratedAfterTunnelOutage(t *testing.T) {
 	}
 }
 
+type diskRecoverySimRemote struct {
+	availGB      int
+	usedGB       int
+	downloadRuns int
+}
+
+func (r *diskRecoverySimRemote) Run(_ context.Context, cmd string, _ int) (*RunResult, error) {
+	if strings.Contains(cmd, "df -BG --output=avail") && !strings.Contains(cmd, "exit 71") {
+		return &RunResult{RC: 0, Stdout: fmt.Sprintf("%d\n%d\n", r.availGB, r.usedGB)}, nil
+	}
+	r.downloadRuns++
+	if r.availGB < 3411 {
+		return &RunResult{RC: 71, Stderr: fmt.Sprintf("insufficient free disk space on /share/raw/haplox: avail=%dG, required>=3411G", r.availGB)}, nil
+	}
+	if !strings.Contains(cmd, "FakePass_Token777") {
+		return &RunResult{RC: 69, Stderr: "missing transient credentials on auto-resume"}, nil
+	}
+	return &RunResult{RC: 0, Stdout: "OUTPUT_DIR=/tmp/haplox_out\n"}, nil
+}
+func (r *diskRecoverySimRemote) ReadFile(_ context.Context, _ string) (string, error) { return "", nil }
+func (r *diskRecoverySimRemote) WriteFile(_ context.Context, _, _ string) error       { return nil }
+func (r *diskRecoverySimRemote) Close()                                               {}
+
+func TestDiskHoldHysteresisAutoResumeAnd72hAlert(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Runtime.DryRun = false
+	cfg.Runtime.MaxAttempts = 3
+	cfg.Runtime.MinFreeGB = 3000
+	cfg.Runtime.MaxRootUsageGB = 6000
+	cfg.Runtime.SizeSafetyFactor = 0.75
+	cfg.Vendors["haplox"] = &VendorCfg{
+		Enabled:             true,
+		SenderDomains:       []string{"haplox.com"},
+		AllowForwardDomains: []string{"example.com"},
+		Server: VendorServerCfg{
+			DownloadRoot: "/share/raw/haplox",
+			Rayfile:      "/share/apps/huada/fasttrans/rayfile-c",
+			AllowedHosts: []string{"ksefile.hpccube.com"},
+		},
+	}
+	t.Setenv("TEST_NOTIFY_PASS", "dummy-smtp-pass")
+	cfg.Notify = &NotifyCfg{
+		Enabled:          true,
+		SMTPHost:         "smtp.example.com",
+		SMTPPort:         465,
+		SSL:              true,
+		From:             "bot@example.com",
+		PasswordEnv:      "TEST_NOTIFY_PASS",
+		Recipients:       []string{"team@example.com"},
+		AlertRecipients:  []string{"ops@example.com"},
+		DiskHoldAlertHrs: 72,
+		TimeoutSec:       10,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	var sentAlerts int
+	var lastAlertTo []string
+	origSender := defaultSMTPSender
+	defaultSMTPSender = func(_ context.Context, _ *NotifyCfg, _ string, rcpts []string, _ []byte) error {
+		sentAlerts++
+		lastAlertTo = append([]string(nil), rcpts...)
+		return nil
+	}
+	defer func() { defaultSMTPSender = origSender }()
+
+	mbCfg := MailboxCfg{Host: "imap.example.com", Port: 993, User: "inbox@example.com", Folder: "INBOX"}
+	// 548 GB * 0.75 = 411 GB need -> raw floor 3411 GB, auto-resume hysteresis threshold 3511 GB.
+	hapMail := &Mail{
+		UID:          "2910",
+		UIDValidity:  1,
+		SenderDomain: "haplox.com",
+		Subject:      "数据交付通知-PSM-ZM202609240006-0007",
+		Date:         time.Now().UTC().Format(time.RFC3339),
+		BodyText:     "目录大小：548.0GB\n快传下载命令：rayfile-c -a ksefile.hpccube.com -P 65245 -u fakeuser -w FakePass_Token777 -no-meta -symbolic-links follow -retry 30 -retrytimeout 30 -o download -s '/共享目录/sz-hapdeliver/client_gz/261223/PSM-ZM202609240006-0007' -d 261223",
+	}
+
+	// Cycle 1: /share has only 2794 GB -> hits rc=71 once, pauses in taskBlocked with Attempts=0 and DiskHeldSince set.
+	rem := &diskRecoverySimRemote{availGB: 2794, usedGB: 4200}
+	if err := runAccounts(context.Background(), cfg, []mailAccount{{cfg: mbCfg, source: &fakeMailbox{mails: []*Mail{hapMail}}}}, func() (Remote, error) {
+		return rem, nil
+	}, false); err != nil {
+		t.Fatalf("expected disk hold to pause cleanly without fatal CLI error, got: %v", err)
+	}
+	if rem.downloadRuns != 1 {
+		t.Fatalf("expected 1 download attempt before disk pause (no 3x retry loop), got %d", rem.downloadRuns)
+	}
+	st1, err := LoadState(cfg.Runtime.StateFile)
+	if err != nil || len(st1.Tasks) != 1 {
+		t.Fatalf("unexpected state after cycle 1: %v", err)
+	}
+	for _, tk := range st1.Tasks {
+		if tk.Status != taskBlocked || tk.Attempts != 0 || tk.DiskHeldSince == "" {
+			t.Fatalf("expected taskBlocked with Attempts=0 and DiskHeldSince set, got %+v", tk)
+		}
+		// Backdate DiskHeldSince by 73 hours to verify 72h fallback alert when still below hysteresis.
+		tk.DiskHeldSince = time.Now().UTC().Add(-73 * time.Hour).Format(time.RFC3339)
+	}
+	if err := st1.Save(cfg.Runtime.StateFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cycle 2: /share cleaned slightly to 3450 GB (above 3411 GB raw floor, STILL below 3511 GB hysteresis) -> stays held, sends 72h alert once.
+	rem.availGB = 3450
+	if err := runAccounts(context.Background(), cfg, []mailAccount{{cfg: mbCfg, source: &fakeMailbox{mails: []*Mail{hapMail}}}}, func() (Remote, error) {
+		return rem, nil
+	}, false); err != nil {
+		t.Fatalf("cycle 2 error: %v", err)
+	}
+	if rem.downloadRuns != 1 {
+		t.Fatalf("expected 0 new download attempts while avail=3450G < 3511G hysteresis, got %d total", rem.downloadRuns)
+	}
+	if sentAlerts != 1 || len(lastAlertTo) != 1 || lastAlertTo[0] != "ops@example.com" {
+		t.Fatalf("expected 1 alert sent to ops@example.com, got count=%d to=%v", sentAlerts, lastAlertTo)
+	}
+
+	// Cycle 3: /share cleaned to 7065 GB (>= 3511 GB) -> auto-unblocks, re-hydrates transient Rayfile password via PEEK, and completes!
+	rem.availGB = 7065
+	if err := runAccounts(context.Background(), cfg, []mailAccount{{cfg: mbCfg, source: &fakeMailbox{mails: []*Mail{hapMail}}}}, func() (Remote, error) {
+		return rem, nil
+	}, false); err != nil {
+		t.Fatalf("cycle 3 auto-resume failed: %v", err)
+	}
+	if rem.downloadRuns != 2 {
+		t.Fatalf("expected auto-resumed download to run once, got %d total", rem.downloadRuns)
+	}
+	st3, err := LoadState(cfg.Runtime.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range st3.Tasks {
+		if tk.Status != taskDone || tk.DiskHeldSince != "" || tk.DiskAlertedAt != "" {
+			t.Fatalf("expected taskDone with cleared DiskHeldSince/DiskAlertedAt, got %+v", tk)
+		}
+	}
+}
+
+

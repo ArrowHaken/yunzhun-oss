@@ -24,6 +24,7 @@ type StepResult struct {
 	OK              bool
 	Retryable       bool
 	Busy            bool
+	DiskHold        bool
 	Uncertain       bool
 	Detail          string
 }
@@ -151,7 +152,7 @@ func executeTask(ctx context.Context, remote Remote, cfg *Config, t *Task) StepR
 	case 67, 70:
 		return StepResult{Retryable: true, Detail: detail}
 	case 71:
-		return StepResult{Detail: detail + "\ndisk free space or root usage quota exceeded; clean up before retrying"}
+		return StepResult{DiskHold: true, Detail: detail + "\ndisk free space or root usage quota exceeded; clean up before retrying"}
 	case 124, 137:
 		return StepResult{Uncertain: true, Detail: detail + "\nremote timeout; a future attempt must acquire the same lock"}
 	default:
@@ -257,18 +258,85 @@ func writeStaleAttemptCleanupScript(job *strings.Builder, s VendorServerCfg, tas
 	fmt.Fprintf(job, "  for old_att in \"$root/deliveries/\"%s/*; do if [ -d \"$old_att\" ] && [ \"$(realpath -m -- \"$old_att\")\" != \"$actual_destination\" ]; then rm -rf -- \"$old_att\" 2>/dev/null || true; fi; done\n", qTask)
 }
 
-func writeDiskGuardScript(job *strings.Builder, rt RuntimeCfg, estimatedGB float64) {
-	if rt.MinFreeGB <= 0 && rt.MaxRootUsageGB <= 0 {
-		return
-	}
+func taskDiskNeedGB(rt RuntimeCfg, estimatedGB float64) int {
 	factor := rt.SizeSafetyFactor
 	if factor <= 0 {
 		factor = 1.5
 	}
-	needGB := 0
 	if estimatedGB > 0 {
-		needGB = int(math.Ceil(estimatedGB * factor))
+		return int(math.Ceil(estimatedGB * factor))
 	}
+	return 0
+}
+
+// diskAutoResumeThreshold returns (minAvailGB, maxUsedLimitGB) required to auto-resume
+// a disk-held task with hysteresis so it never bounces around the MinFreeGB floor:
+//   - Production (MinFreeGB >= 500): MinFreeGB + needGB + 100GB (or MinFreeGB + 300GB when estimatedGB <= 0)
+//   - Small test configs (0 < MinFreeGB < 500): MinFreeGB + needGB + max(1, MinFreeGB/10)
+func diskAutoResumeThreshold(rt RuntimeCfg, estimatedGB float64) (minAvailGB int, maxUsedLimitGB int) {
+	needGB := taskDiskNeedGB(rt, estimatedGB)
+	if rt.MinFreeGB > 0 {
+		buf := 100
+		if estimatedGB <= 0 {
+			buf = 300
+		}
+		if rt.MinFreeGB < 500 {
+			buf = rt.MinFreeGB / 10
+			if buf < 1 {
+				buf = 1
+			}
+		}
+		minAvailGB = rt.MinFreeGB + needGB + buf
+	}
+	if rt.MaxRootUsageGB > 0 {
+		buf := 100
+		if rt.MaxRootUsageGB < 500 {
+			buf = rt.MaxRootUsageGB / 10
+			if buf < 1 {
+				buf = 1
+			}
+		}
+		maxUsedLimitGB = rt.MaxRootUsageGB - needGB - buf
+		if maxUsedLimitGB < 0 {
+			maxUsedLimitGB = 0
+		}
+	}
+	return minAvailGB, maxUsedLimitGB
+}
+
+var requiredDiskGBRe = regexp.MustCompile(`(?i)required\s*>=\s*(\d+)\s*G`)
+
+func diskAutoResumeThresholdForTask(rt RuntimeCfg, t *Task) (minAvailGB int, maxUsedLimitGB int) {
+	var est float64
+	if t != nil {
+		est = t.EstimatedGB
+	}
+	minAvailGB, maxUsedLimitGB = diskAutoResumeThreshold(rt, est)
+	if t != nil && t.Error != "" {
+		if m := requiredDiskGBRe.FindStringSubmatch(t.Error); len(m) == 2 {
+			var req int
+			if _, err := fmt.Sscanf(m[1], "%d", &req); err == nil && req > 0 {
+				buf := 100
+				if rt.MinFreeGB > 0 && rt.MinFreeGB < 500 {
+					buf = rt.MinFreeGB / 10
+					if buf < 1 {
+						buf = 1
+					}
+				}
+				if req+buf > minAvailGB {
+					minAvailGB = req + buf
+				}
+			}
+		}
+	}
+	return minAvailGB, maxUsedLimitGB
+}
+
+func writeDiskGuardScript(job *strings.Builder, rt RuntimeCfg, estimatedGB float64) {
+	if rt.MinFreeGB <= 0 && rt.MaxRootUsageGB <= 0 {
+		return
+	}
+	needGB := taskDiskNeedGB(rt, estimatedGB)
 	fmt.Fprintf(job, "need_gb=%d\n", needGB)
 	if rt.MinFreeGB > 0 {
 		fmt.Fprintf(job, "avail_gb=$(df -BG --output=avail \"$root\" | tail -n 1 | tr -dc '0-9')\n")

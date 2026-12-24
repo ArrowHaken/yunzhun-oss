@@ -262,6 +262,9 @@ func taskNeedsTransientMailCreds(cfg *Config, t *Task) bool {
 	if t == nil || t.ManualIgnored || t.Status == taskDone || t.Creds != nil {
 		return false
 	}
+	if t.Status == taskBlocked && (isDiskQuotaError(t.Error) || len(t.UnknownSamples) > 0) {
+		return false
+	}
 	if t.Vendor == "haplox" {
 		return true
 	}
@@ -271,6 +274,190 @@ func taskNeedsTransientMailCreds(cfg *Config, t *Task) bool {
 		}
 	}
 	return false
+}
+
+func isDiskQuotaError(errText string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "rc=71") ||
+		strings.Contains(lower, "insufficient free disk space") ||
+		strings.Contains(lower, "usage quota exceeded") ||
+		strings.Contains(lower, "disk free space or root usage quota exceeded")
+}
+
+func probeRemoteDiskGB(ctx context.Context, remote Remote, dir string, checkUsed bool) (availGB int, usedGB int, ok bool) {
+	if remote == nil || strings.TrimSpace(dir) == "" {
+		return 0, 0, false
+	}
+	q := shellQuote(dir)
+	cmd := fmt.Sprintf("mkdir -p -- %s 2>/dev/null || true; df -BG --output=avail %s 2>/dev/null | tail -n 1 | tr -dc '0-9'", q, q)
+	if checkUsed {
+		cmd += fmt.Sprintf("; printf '\\n'; du -sBG %s 2>/dev/null | awk '{gsub(/[^0-9]/,\"\",$1); print $1}'", q)
+	}
+	res, err := remote.Run(ctx, cmd, 30)
+	if err != nil || res == nil || res.RC != 0 {
+		return 0, 0, false
+	}
+	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
+		return 0, 0, false
+	}
+	var a, u int
+	if _, err := fmt.Sscanf(strings.TrimSpace(lines[0]), "%d", &a); err != nil {
+		return 0, 0, false
+	}
+	if checkUsed && len(lines) >= 2 && strings.TrimSpace(lines[1]) != "" {
+		_, _ = fmt.Sscanf(strings.TrimSpace(lines[1]), "%d", &u)
+	}
+	return a, u, true
+}
+
+// autoUnblockRecoveredDiskTasks polls free disk space for any non-ignored tasks currently paused
+// on rc=71 disk guardrails, automatically returning them to pending once free space reaches
+// MinFreeGB + needGB + hysteresis buffer (so transient mail creds are re-hydrated right before download).
+func autoUnblockRecoveredDiskTasks(
+	ctx context.Context,
+	cfg *Config,
+	state *State,
+	remote Remote,
+	connect func() (Remote, error),
+	save func() error,
+	nowUTC time.Time,
+) (Remote, error) {
+	var held []*Task
+	stamped := false
+	for _, t := range state.Tasks {
+		if t == nil || t.ManualIgnored || (t.Status != taskBlocked && t.Status != taskFailed) {
+			continue
+		}
+		if !isDiskQuotaError(t.Error) {
+			continue
+		}
+		if t.Status != taskBlocked {
+			t.Status = taskBlocked
+			stamped = true
+		}
+		if t.DiskHeldSince == "" {
+			ts := nowUTC
+			if !t.UpdatedAt.IsZero() {
+				ts = t.UpdatedAt.UTC()
+			}
+			t.DiskHeldSince = ts.Format(time.RFC3339)
+			stamped = true
+		}
+		held = append(held, t)
+	}
+	if len(held) == 0 || cfg.Runtime.DryRun {
+		if stamped && !cfg.Runtime.DryRun {
+			_ = save()
+		}
+		return remote, nil
+	}
+	sort.Slice(held, func(i, j int) bool { return held[i].ID < held[j].ID })
+
+	if remote == nil {
+		var err error
+		remote, err = connect()
+		if err != nil {
+			if stamped {
+				_ = save()
+			}
+			return nil, err
+		}
+	}
+
+	type diskStat struct {
+		avail int
+		used  int
+		ok    bool
+	}
+	statsByRoot := map[string]diskStat{}
+	availByRoot := map[string]int{}
+	checkUsed := cfg.Runtime.MaxRootUsageGB > 0
+	for _, t := range held {
+		v := cfg.Vendors[t.Vendor]
+		if v == nil {
+			continue
+		}
+		root := v.Server.DownloadRoot
+		if root == "" {
+			root = v.Server.Workdir
+		}
+		if root == "" {
+			continue
+		}
+		if _, seen := statsByRoot[root]; !seen {
+			a, u, ok := probeRemoteDiskGB(ctx, remote, root, checkUsed)
+			statsByRoot[root] = diskStat{avail: a, used: u, ok: ok}
+			if ok {
+				availByRoot[root] = a
+			}
+		}
+	}
+
+	alertHrs := 72
+	if cfg.Notify != nil && cfg.Notify.DiskHoldAlertHrs > 0 {
+		alertHrs = cfg.Notify.DiskHoldAlertHrs
+	}
+	var overdueToAlert []*Task
+	changed := stamped
+
+	for _, t := range held {
+		v := cfg.Vendors[t.Vendor]
+		if v == nil {
+			continue
+		}
+		root := v.Server.DownloadRoot
+		if root == "" {
+			root = v.Server.Workdir
+		}
+		st, ok := statsByRoot[root]
+		if !ok || !st.ok {
+			continue
+		}
+		minAvail, maxUsed := diskAutoResumeThresholdForTask(cfg.Runtime, t)
+		availOK := cfg.Runtime.MinFreeGB <= 0 || st.avail >= minAvail
+		usedOK := !checkUsed || st.used <= maxUsed
+		if availOK && usedOK {
+			t.Status = taskPending
+			t.Attempts = 0
+			t.Error = ""
+			t.DiskHeldSince = ""
+			t.DiskAlertedAt = ""
+			t.UpdatedAt = nowUTC
+			changed = true
+			log.Printf("DISK-GUARD auto-resumed task=%s vendor=%s avail=%dG >= resume_threshold=%dG",
+				t.ID[:12], t.Vendor, st.avail, minAvail)
+			continue
+		}
+		if t.DiskAlertedAt == "" && t.DiskHeldSince != "" {
+			if since, pErr := time.Parse(time.RFC3339, t.DiskHeldSince); pErr == nil && nowUTC.Sub(since) >= time.Duration(alertHrs)*time.Hour {
+				overdueToAlert = append(overdueToAlert, t)
+			}
+		}
+	}
+
+	if len(overdueToAlert) > 0 && cfg.Notify != nil && cfg.Notify.Enabled {
+		if aErr := SendProlongedDiskHoldAlert(ctx, cfg, overdueToAlert, availByRoot); aErr != nil {
+			log.Printf("DISK-GUARD prolonged hold alert email failed: %v", aErr)
+		} else {
+			ts := nowUTC.Format(time.RFC3339)
+			for _, t := range overdueToAlert {
+				t.DiskAlertedAt = ts
+			}
+			changed = true
+			log.Printf("DISK-GUARD sent prolonged hold (>%dh) alert email for %d tasks", alertHrs, len(overdueToAlert))
+		}
+	}
+
+	if changed {
+		if sErr := save(); sErr != nil {
+			return remote, sErr
+		}
+	}
+	return remote, nil
 }
 
 func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAccount, connect func() (Remote, error), retryFailed, ignoreWindow, retryAnalysis bool, onlyUIDs map[string]bool) error {
@@ -343,7 +530,18 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 			return err
 		}
 	}
+	var remote Remote
+	defer func() {
+		if remote != nil {
+			remote.Close()
+		}
+	}()
+	var diskProbeErr error
+	remote, diskProbeErr = autoUnblockRecoveredDiskTasks(ctx, cfg, state, remote, connect, save, time.Now().UTC())
 	var errs []error
+	if diskProbeErr != nil {
+		errs = append(errs, fmt.Errorf("disk recovery probe: %w", diskProbeErr))
+	}
 	var ackAccounts []mailAccount
 	for _, account := range accounts {
 		if err := ctx.Err(); err != nil {
@@ -431,18 +629,17 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 		}
 		return errors.Join(errs...)
 	}
-	var remote Remote
-	defer func() {
-		if remote != nil {
-			remote.Close()
-		}
-	}()
 	for _, id := range ids {
 		t := state.Tasks[id]
 		if t.Status == taskDone || t.ManualIgnored {
 			continue
 		}
 		if t.Status == taskBlocked || t.Attempts >= cfg.Runtime.MaxAttempts {
+			if isDiskQuotaError(t.Error) {
+				minAvail, _ := diskAutoResumeThresholdForTask(cfg.Runtime, t)
+				log.Printf("DISK-GUARD holding task=%s vendor=%s until /share free >= %dG", id[:12], t.Vendor, minAvail)
+				continue
+			}
 			errs = append(errs, fmt.Errorf("task %s requires -retry-failed after resolving: %s", id, t.Error))
 			continue
 		}
@@ -477,9 +674,19 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 					t.Samples = result.Samples
 				}
 				t.Error = ""
+				t.DiskHeldSince = ""
+				t.DiskAlertedAt = ""
 			case result.Busy:
 				t.Status = taskPending
 				t.Attempts--
+			case result.DiskHold:
+				t.Status = taskBlocked
+				if t.Attempts > 0 {
+					t.Attempts--
+				}
+				if t.DiskHeldSince == "" {
+					t.DiskHeldSince = t.UpdatedAt.Format(time.RFC3339)
+				}
 			case result.Uncertain:
 				t.Status = taskFailed
 			case result.Retryable:
@@ -494,6 +701,11 @@ func runAccountsWithOptions(ctx context.Context, cfg *Config, accounts []mailAcc
 				return errors.Join(append(errs, fmt.Errorf("task %s: %w", id, ErrRemoteUncertain))...)
 			}
 			if result.OK {
+				break
+			}
+			if result.DiskHold {
+				minAvail, _ := diskAutoResumeThresholdForTask(cfg.Runtime, t)
+				log.Printf("DISK-GUARD paused task=%s vendor=%s; will auto-resume once /share free >= %dG", id[:12], t.Vendor, minAvail)
 				break
 			}
 			if result.Busy {
@@ -577,6 +789,7 @@ func isSelfGeneratedNotificationMail(cfg *Config, m *Mail) bool {
 	subj := strings.TrimSpace(m.Subject)
 	if strings.Contains(subj, "【生信自动交付完成】") ||
 		strings.Contains(subj, "[生信自动交付完成]") ||
+		strings.Contains(subj, "【生信磁盘空间不足超期提醒】") ||
 		strings.Contains(subj, "单细胞标准生信自动交付") {
 		return true
 	}

@@ -34,6 +34,8 @@ type NotifyCfg struct {
 	FromName         string   `yaml:"from_name,omitempty"`
 	PasswordEnv      string   `yaml:"password_env"`
 	Recipients       []string `yaml:"recipients"`
+	AlertRecipients  []string `yaml:"alert_recipients,omitempty"`
+	DiskHoldAlertHrs int      `yaml:"disk_hold_alert_hours,omitempty"`
 	SubjectPrefix    string   `yaml:"subject_prefix,omitempty"`
 	MonitorURL       string   `yaml:"monitor_url,omitempty"`
 	AttachWebSummary bool     `yaml:"attach_web_summary"`
@@ -53,6 +55,7 @@ func (n *NotifyCfg) UnmarshalYAML(decode func(any) error) error {
 		MonitorURL:       "https://artifact.catsco.cc/yunzhun-oss-monitor/",
 		AttachWebSummary: true,
 		MaxAttachMB:      25,
+		DiskHoldAlertHrs: 72,
 		TimeoutSec:       120,
 	}
 	if err := decode(&v); err != nil {
@@ -81,6 +84,11 @@ func (n *NotifyCfg) Validate() error {
 	for _, r := range n.Recipients {
 		if _, err := mail.ParseAddress(strings.TrimSpace(r)); err != nil {
 			return fmt.Errorf("notify.recipients invalid email %q: %w", r, err)
+		}
+	}
+	for _, r := range n.AlertRecipients {
+		if _, err := mail.ParseAddress(strings.TrimSpace(r)); err != nil {
+			return fmt.Errorf("notify.alert_recipients invalid email %q: %w", r, err)
 		}
 	}
 	if n.MaxAttachMB < 0 || n.MaxAttachMB > 100 {
@@ -796,4 +804,75 @@ func sendSMTPMessage(ctx context.Context, ncfg *NotifyCfg, password string, reci
 	}
 	_ = client.Quit()
 	return nil
+}
+
+// SendProlongedDiskHoldAlert sends a one-time fallback alert email when one or more Phase A
+// deliveries have remained paused on disk-space guardrails beyond DiskHoldAlertHrs (default 72h),
+// protecting against vendor download links expiring (15-30 days) unnoticed.
+func SendProlongedDiskHoldAlert(ctx context.Context, cfg *Config, heldTasks []*Task, availByRoot map[string]int) error {
+	if cfg == nil || cfg.Notify == nil || !cfg.Notify.Enabled || len(heldTasks) == 0 {
+		return nil
+	}
+	ncfg := cfg.Notify
+	password := os.Getenv(ncfg.PasswordEnv)
+	if password == "" {
+		return fmt.Errorf("notify password env %s is empty", ncfg.PasswordEnv)
+	}
+	recipients := ncfg.AlertRecipients
+	if len(recipients) == 0 {
+		recipients = ncfg.Recipients
+	}
+	if len(recipients) == 0 {
+		return nil
+	}
+	alertHrs := ncfg.DiskHoldAlertHrs
+	if alertHrs <= 0 {
+		alertHrs = 72
+	}
+	subject := fmt.Sprintf("【生信磁盘空间不足超期提醒】%d 个测序批次已因集群空间不足暂停超过 %d 小时（请留意厂商链接有效期）", len(heldTasks), alertHrs)
+
+	var pt strings.Builder
+	var hb strings.Builder
+	fmt.Fprintf(&pt, "集群磁盘安全护栏超期挂起提醒：\n以下 %d 个测序交付批次因集群 /share 剩余空间或配额不足，已持续暂停超过 %d 小时。\n系统正在每 2 分钟自动轮询集群剩余空间，清理空间达标后将自动解封续跑；请留意厂商云盘链接保留期（通常 15~30 天）。\n\n", len(heldTasks), alertHrs)
+
+	hb.WriteString(`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:20px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1e293b;">`)
+	hb.WriteString(`<div style="max-width:780px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #fed7aa;overflow:hidden;">`)
+	fmt.Fprintf(&hb, `<div style="background:#ea580c;color:#ffffff;padding:16px 22px;font-size:16px;font-weight:700;">⚠️ 集群磁盘空间不足超 %d 小时提醒（清理达标后自动续跑）</div>`, alertHrs)
+	hb.WriteString(`<div style="padding:18px 22px;font-size:13.5px;line-height:1.6;">`)
+	fmt.Fprintf(&hb, `<p style="margin-top:0;">以下 <b>%d</b> 个下机批次因集群 <code>/share</code> 剩余空间未达安全恢复线已挂起超过 <b>%d 小时</b>。系统每 2 分钟自动检测空间，一旦清理达标即自动恢复下载，无需人工点击；请避免拖延超过厂商云盘有效期（闪测 15 天 / 诺禾星源海普洛斯 15~30 天）：</p><ul style="padding-left:18px;">`, len(heldTasks), alertHrs)
+
+	for _, t := range heldTasks {
+		minAvail, _ := diskAutoResumeThresholdForTask(cfg.Runtime, t)
+		root := ""
+		if v := cfg.Vendors[t.Vendor]; v != nil {
+			root = v.Server.DownloadRoot
+			if root == "" {
+				root = v.Server.Workdir
+			}
+		}
+		avail := availByRoot[root]
+		subj := t.SourceSubject
+		if subj == "" {
+			subj = t.Address
+		}
+		fmt.Fprintf(&pt, "- [%s] %s | 挂起时间: %s | 当前剩余: %d GB | 自动续跑需 >= %d GB\n  源地址: %s\n",
+			t.Vendor, subj, t.DiskHeldSince, avail, minAvail, t.Address)
+		fmt.Fprintf(&hb, `<li style="margin-bottom:8px;"><b>[%s] %s</b><br><span style="color:#64748b;">挂起起点：%s · 当前剩余：<b>%d GB</b> · 自动续跑线：<b>&gt;= %d GB</b></span><br><code style="font-size:12px;color:#475569;">%s</code></li>`,
+			html.EscapeString(t.Vendor), html.EscapeString(subj), html.EscapeString(t.DiskHeldSince), avail, minAvail, html.EscapeString(t.Address))
+	}
+	hb.WriteString(`</ul>`)
+	if strings.TrimSpace(ncfg.MonitorURL) != "" {
+		fmt.Fprintf(&pt, "\n监控台地址：%s\n", ncfg.MonitorURL)
+		fmt.Fprintf(&hb, `<div style="margin-top:16px;"><a href="%s" style="display:inline-block;background:#ea580c;color:#ffffff;text-decoration:none;padding:8px 16px;border-radius:6px;font-weight:600;">查看生信全链路监控台 →</a></div>`,
+			html.EscapeString(ncfg.MonitorURL))
+	}
+	hb.WriteString(`</div></div></body></html>`)
+
+	rawMsg, err := BuildMultipartEmailMIME(ncfg.From, ncfg.FromName, recipients, subject, pt.String(), hb.String(), nil)
+	if err != nil {
+		return err
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, time.Duration(ncfg.TimeoutSec)*time.Second)
+	defer cancel()
+	return defaultSMTPSender(sendCtx, ncfg, password, recipients, rawMsg)
 }

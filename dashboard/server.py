@@ -942,8 +942,16 @@ done
                 log_tail or raw,
             )
         if "rc=71" in combined or "insufficient free disk space" in combined or "quota exceeded" in combined:
+            m_av = re.search(r"avail=(\d+)g,\s*required>=(\d+)g", combined)
+            if m_av:
+                av_g, req_g = int(m_av.group(1)), int(m_av.group(2))
+                res_g = req_g + 100
+                return (
+                    f"磁盘安全护栏暂停（空间恢复后自动续跑）：集群 /share 剩余 {av_g} GB（本批下载需 >= {req_g} GB）。清理集群空间至 >= {res_g} GB 后，系统将在 2 分钟内自动解封续跑，无需手动点击。",
+                    log_tail or raw,
+                )
             return (
-                "磁盘安全护栏拦截：集群 /share 剩余空间或 guests04 配额不足以容纳本批次预估体积，请清理空间后重试。",
+                "磁盘安全护栏暂停（空间恢复后自动续跑）：集群 /share 剩余空间或配额不足以容纳本批次预估体积。清理集群空间达标后系统将在 2 分钟内自动解封续跑，无需手动点击。",
                 log_tail or raw,
             )
         if "rc=67" in combined or "checksum" in combined or ": failed" in combined:
@@ -1530,7 +1538,12 @@ done
                     "raw_log": d.get("raw_error_log", ""),
                 })
             elif d["status"] == "blocked":
-                badge_label = "[陌生样本编号待确认]" if d.get("unknown_samples") else "[下载批次阻断待处理]"
+                if d.get("unknown_samples"):
+                    badge_label = "[陌生样本编号待确认]"
+                elif "磁盘安全护栏" in (d.get("error") or ""):
+                    badge_label = "[磁盘空间不足 · 清理达标后自动续跑]"
+                else:
+                    badge_label = "[下载批次阻断待处理]"
                 items.append({
                     "kind": "held_task",
                     "task_id": d["full_id"],

@@ -39,6 +39,8 @@ type Task struct {
 	SourceSender    string           `json:"source_sender,omitempty"`
 	SourceDate      string           `json:"source_date,omitempty"`
 	NotifiedAt      string           `json:"notified_at,omitempty"`
+	DiskHeldSince   string           `json:"disk_held_since,omitempty"`
+	DiskAlertedAt   string           `json:"disk_alerted_at,omitempty"`
 	ManualIgnored   bool             `json:"manual_ignored,omitempty"`
 	Status          string           `json:"status"`
 	Attempts        int              `json:"attempts"`
