@@ -310,6 +310,194 @@ func (s *AnalysisState) IngestManifest(manifest RenameManifest, manifestPath str
 	return touched, nil
 }
 
+// DeduplicateGroupLibraries prunes duplicate FastqDirs/R1Files/R2Files from sample groups when
+// multiple Phase A tasks downloaded the exact same (vendor, address) delivery URI (or when a
+// duplicate task was marked manual_ignored), preventing Cell Ranger 'duplicate FASTQs found' failures.
+func (s *AnalysisState) DeduplicateGroupLibraries(dlState *State) int {
+	if s == nil || dlState == nil || len(dlState.Tasks) == 0 {
+		return 0
+	}
+
+	// 1. Identify redundant duplicate tasks sharing the exact same (vendor, address) and sample set,
+	// or tasks explicitly marked manual_ignored while another active task covers the same library.
+	type addrKey struct {
+		vendor  string
+		address string
+	}
+	byAddr := map[addrKey][]*Task{}
+	for _, t := range dlState.Tasks {
+		if t == nil || t.Vendor == "" || t.Address == "" {
+			continue
+		}
+		if t.OutputDir == "" && t.StandardizedDir == "" {
+			continue
+		}
+		k := addrKey{vendor: t.Vendor, address: strings.TrimRight(strings.TrimSpace(t.Address), "/")}
+		byAddr[k] = append(byAddr[k], t)
+	}
+
+	redundantTasks := map[string]bool{}
+	redundantPrefixes := []string{}
+	addRedundant := func(t *Task) {
+		if t == nil || redundantTasks[t.ID] {
+			return
+		}
+		redundantTasks[t.ID] = true
+		if p := strings.TrimRight(strings.TrimSpace(t.StandardizedDir), "/"); p != "" {
+			redundantPrefixes = append(redundantPrefixes, p+"/")
+		}
+		if p := strings.TrimRight(strings.TrimSpace(t.OutputDir), "/"); p != "" {
+			redundantPrefixes = append(redundantPrefixes, p+"/")
+		}
+	}
+
+	for _, list := range byAddr {
+		if len(list) <= 1 {
+			if len(list) == 1 && list[0].ManualIgnored {
+				addRedundant(list[0])
+			}
+			continue
+		}
+		// Sort non-ignored first, then non-supplement (original base ID) first, then earliest UpdatedAt.
+		sort.Slice(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			if a.ManualIgnored != b.ManualIgnored {
+				return !a.ManualIgnored
+			}
+			if (a.BatchKey == "") != (b.BatchKey == "") {
+				return a.BatchKey == ""
+			}
+			if !a.UpdatedAt.Equal(b.UpdatedAt) {
+				return a.UpdatedAt.Before(b.UpdatedAt)
+			}
+			return a.ID < b.ID
+		})
+		primary := list[0]
+		if primary.ManualIgnored {
+			for _, t := range list {
+				addRedundant(t)
+			}
+			continue
+		}
+		primarySamples := map[string]bool{}
+		for _, sc := range primary.Samples {
+			if id := strings.ToUpper(strings.TrimSpace(sc.RawID)); id != "" {
+				primarySamples[id] = true
+			}
+		}
+		for _, dup := range list[1:] {
+			if dup.ManualIgnored {
+				addRedundant(dup)
+				continue
+			}
+			// Mark as redundant if dup adds zero new sample IDs beyond primary.
+			addsNew := false
+			if len(primarySamples) == 0 && len(dup.Samples) > 0 {
+				addsNew = true
+			}
+			for _, sc := range dup.Samples {
+				id := strings.ToUpper(strings.TrimSpace(sc.RawID))
+				if id != "" && !primarySamples[id] {
+					addsNew = true
+					break
+				}
+			}
+			if !addsNew {
+				addRedundant(dup)
+			}
+		}
+	}
+
+	if len(redundantTasks) == 0 {
+		return 0
+	}
+
+	isRedundantPath := func(p string) bool {
+		clean := strings.TrimSpace(p)
+		for _, pref := range redundantPrefixes {
+			if strings.HasPrefix(clean+"/", pref) || strings.HasPrefix(clean, pref) {
+				return true
+			}
+		}
+		return false
+	}
+
+	prunedGroups := 0
+	for _, g := range s.Groups {
+		if g == nil {
+			continue
+		}
+		changed := false
+		for _, lib := range g.Libraries {
+			if lib == nil || len(lib.FastqDirs) <= 1 {
+				continue
+			}
+			var keptDirs []string
+			for _, d := range lib.FastqDirs {
+				if !isRedundantPath(d) {
+					keptDirs = append(keptDirs, d)
+				}
+			}
+			// Never empty out a library completely; only prune when canonical FastqDir(s) remain.
+			if len(keptDirs) == 0 || len(keptDirs) == len(lib.FastqDirs) {
+				continue
+			}
+			lib.FastqDirs = keptDirs
+			if len(lib.R1Files) > 0 {
+				var keptR1 []string
+				for _, f := range lib.R1Files {
+					if !isRedundantPath(f) {
+						keptR1 = append(keptR1, f)
+					}
+				}
+				if len(keptR1) > 0 {
+					lib.R1Files = keptR1
+				}
+			}
+			if len(lib.R2Files) > 0 {
+				var keptR2 []string
+				for _, f := range lib.R2Files {
+					if !isRedundantPath(f) {
+						keptR2 = append(keptR2, f)
+					}
+				}
+				if len(keptR2) > 0 {
+					lib.R2Files = keptR2
+				}
+			}
+			if len(lib.TaskIDs) > 1 {
+				var keptTIDs []string
+				for _, tid := range lib.TaskIDs {
+					if !redundantTasks[tid] {
+						keptTIDs = append(keptTIDs, tid)
+					}
+				}
+				if len(keptTIDs) > 0 {
+					lib.TaskIDs = keptTIDs
+				}
+			}
+			changed = true
+		}
+		if len(g.SourceTaskIDs) > 1 {
+			var keptSrc []string
+			for _, tid := range g.SourceTaskIDs {
+				if !redundantTasks[tid] {
+					keptSrc = append(keptSrc, tid)
+				}
+			}
+			if len(keptSrc) > 0 && len(keptSrc) != len(g.SourceTaskIDs) {
+				g.SourceTaskIDs = keptSrc
+				changed = true
+			}
+		}
+		if changed {
+			g.UpdatedAt = time.Now().UTC()
+			prunedGroups++
+		}
+	}
+	return prunedGroups
+}
+
 // RecomputeReadiness updates RequiredRoles, MissingRoles, and transitions non-terminal groups
 // among waiting_libraries -> waiting_metadata -> ready.
 func (g *SampleGroupRecord) RecomputeReadiness() {

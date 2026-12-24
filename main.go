@@ -646,8 +646,8 @@ func recordDelivery(cfg *Config, mailbox MailboxCfg, state *State, m *Mail) erro
 			id := baseID
 			batchKey := ""
 			existing := state.Tasks[baseID]
-			if existing != nil && cfg.Runtime.AllowRedeliveryOnNewMail && existing.Status == taskDone && !mailTime.IsZero() && mailTime.After(existing.UpdatedAt) {
-				// Q2.4: Same OSS/OBS path received a newer delivery notification after prior completion.
+			if existing != nil && cfg.Runtime.AllowRedeliveryOnNewMail && existing.Status == taskDone && !mailTime.IsZero() && mailTime.After(existing.UpdatedAt) && shouldCreateRedeliveryBatch(existing, meta) {
+				// Q2.4: Same OSS/OBS path received a genuinely new/supplemental delivery notification after prior completion.
 				batchKey = mailTime.UTC().Format("20060102T150405Z") + "-" + digest(m.Subject, m.Date)[:8]
 				id = digest(state.Scope, group.Vendor, address, batchKey)
 				existing = state.Tasks[id]
@@ -732,6 +732,36 @@ func recordDelivery(cfg *Config, mailbox MailboxCfg, state *State, m *Mail) erro
 	}
 	state.Messages[mailKey] = record
 	return nil
+}
+
+// shouldCreateRedeliveryBatch distinguishes genuine supplemental deliveries reusing a shared URI
+// from human PM follow-up / QC-report emails (e.g. Novogene PM sending a report 3h later with the exact same J063 OSS path).
+func shouldCreateRedeliveryBatch(existing *Task, meta MailMetadata) bool {
+	if existing == nil {
+		return false
+	}
+	if meta.IsSupplement {
+		return true
+	}
+	if len(existing.Samples) == 0 {
+		return true
+	}
+	if len(meta.Samples) == 0 {
+		return false
+	}
+	have := make(map[string]bool, len(existing.Samples))
+	for _, sc := range existing.Samples {
+		if id := strings.ToUpper(strings.TrimSpace(sc.RawID)); id != "" {
+			have[id] = true
+		}
+	}
+	for _, sc := range meta.Samples {
+		id := strings.ToUpper(strings.TrimSpace(sc.RawID))
+		if id != "" && !have[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // runBaselineScan scans mailboxes without creating download tasks, recording current historical

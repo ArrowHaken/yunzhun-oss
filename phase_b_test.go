@@ -1761,6 +1761,95 @@ func TestSkySeqVendorAndSubSampleIndependentRouting(t *testing.T) {
 	}
 }
 
+func TestDuplicateVendorFollowupMailAndLibraryDedup(t *testing.T) {
+	sc1, _ := ParseSampleCode("AM5CFX505")
+	sc2, _ := ParseSampleCode("AM5TFX505")
+	existing := &Task{
+		ID:      strings.Repeat("1", 64),
+		Vendor:  "novogene",
+		Address: "oss://novo-china-region/X101/X101-J063",
+		Status:  taskDone,
+		Samples: []SampleCodeInfo{sc1, sc2},
+	}
+
+	// 1. PM follow-up report email with exact same samples (or no new samples) and IsSupplement=false must NOT create a duplicate batch task.
+	if shouldCreateRedeliveryBatch(existing, MailMetadata{IsSupplement: false, Samples: []SampleCodeInfo{sc1, sc2}}) {
+		t.Fatal("expected duplicate PM report mail with identical samples NOT to create redelivery batch")
+	}
+	if shouldCreateRedeliveryBatch(existing, MailMetadata{IsSupplement: false}) {
+		t.Fatal("expected non-supplement PM follow-up mail without sample list NOT to create redelivery batch when existing has verified samples")
+	}
+	// 2. Genuine supplement mail or new sample arriving on shared bucket MUST create a redelivery batch.
+	if !shouldCreateRedeliveryBatch(existing, MailMetadata{IsSupplement: true}) {
+		t.Fatal("expected explicit supplement mail to create redelivery batch")
+	}
+	scNew, _ := ParseSampleCode("AM5CFX508")
+	if !shouldCreateRedeliveryBatch(existing, MailMetadata{IsSupplement: false, Samples: []SampleCodeInfo{sc1, scNew}}) {
+		t.Fatal("expected mail introducing new sample AM5CFX508 to create redelivery batch")
+	}
+
+	// 3. DeduplicateGroupLibraries strips duplicate FastqDirs ingested from a redundant same-URI batch task.
+	tPrimary := &Task{
+		ID:              strings.Repeat("a", 64),
+		Vendor:          "novogene",
+		Address:         "oss://novo-china-region/X101/X101-J063",
+		Status:          taskDone,
+		OutputDir:       "/share/raw/novogene/deliveries/" + strings.Repeat("a", 64) + "/att1",
+		StandardizedDir: "/share/raw/novogene/deliveries/" + strings.Repeat("a", 64) + "/att1/standardized",
+		Samples:         []SampleCodeInfo{sc1, sc2},
+		UpdatedAt:       time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC),
+	}
+	tDup := &Task{
+		ID:              strings.Repeat("b", 64),
+		Vendor:          "novogene",
+		Address:         "oss://novo-china-region/X101/X101-J063",
+		BatchKey:        "20261223T080000Z-dup12345",
+		Status:          taskDone,
+		OutputDir:       "/share/raw/novogene/deliveries/" + strings.Repeat("b", 64) + "/att2",
+		StandardizedDir: "/share/raw/novogene/deliveries/" + strings.Repeat("b", 64) + "/att2/standardized",
+		Samples:         []SampleCodeInfo{sc1, sc2},
+		UpdatedAt:       time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC),
+	}
+	dlState := &State{
+		Version:  stateVersion,
+		Tasks:    map[string]*Task{tPrimary.ID: tPrimary, tDup.ID: tDup},
+		Messages: map[string]*MessageState{},
+	}
+	aState := newAnalysisState()
+	_, _ = aState.IngestManifest(RenameManifest{
+		TaskID:      tPrimary.ID,
+		Vendor:      "novogene",
+		DeliveryDir: tPrimary.OutputDir,
+		Entries: []RenameEntry{
+			{SampleID: "AM5CFX505", Read: "R1", StandardRelPath: "standardized/AM5CFX505/AM5CFX505_S1_L001_R1_001.fastq.gz"},
+			{SampleID: "AM5CFX505", Read: "R2", StandardRelPath: "standardized/AM5CFX505/AM5CFX505_S1_L001_R2_001.fastq.gz"},
+			{SampleID: "AM5TFX505", Read: "R1", StandardRelPath: "standardized/AM5TFX505/AM5TFX505_S1_L001_R1_001.fastq.gz"},
+			{SampleID: "AM5TFX505", Read: "R2", StandardRelPath: "standardized/AM5TFX505/AM5TFX505_S1_L001_R2_001.fastq.gz"},
+		},
+	}, tPrimary.StandardizedDir+"/rename-manifest.json")
+	_, _ = aState.IngestManifest(RenameManifest{
+		TaskID:      tDup.ID,
+		Vendor:      "novogene",
+		DeliveryDir: tDup.OutputDir,
+		Entries: []RenameEntry{
+			{SampleID: "AM5CFX505", Read: "R1", StandardRelPath: "standardized/AM5CFX505/AM5CFX505_S1_L001_R1_001.fastq.gz"},
+			{SampleID: "AM5CFX505", Read: "R2", StandardRelPath: "standardized/AM5CFX505/AM5CFX505_S1_L001_R2_001.fastq.gz"},
+			{SampleID: "AM5TFX505", Read: "R1", StandardRelPath: "standardized/AM5TFX505/AM5TFX505_S1_L001_R1_001.fastq.gz"},
+			{SampleID: "AM5TFX505", Read: "R2", StandardRelPath: "standardized/AM5TFX505/AM5TFX505_S1_L001_R2_001.fastq.gz"},
+		},
+	}, tDup.StandardizedDir+"/rename-manifest.json")
+
+	pruned := aState.DeduplicateGroupLibraries(dlState)
+	if pruned != 1 {
+		t.Fatalf("expected 1 group pruned, got %d", pruned)
+	}
+	grp := aState.Groups["5GEMX-505"]
+	if len(grp.Libraries["gex"].FastqDirs) != 1 || len(grp.Libraries["tcr"].FastqDirs) != 1 {
+		t.Fatalf("expected 1 deduplicated FastqDir per library, got gex=%v tcr=%v", grp.Libraries["gex"].FastqDirs, grp.Libraries["tcr"].FastqDirs)
+	}
+}
+
+
 
 
 

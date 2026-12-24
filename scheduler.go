@@ -697,6 +697,9 @@ func RunAnalysisCycle(ctx context.Context, remote Remote, cfg *Config, dlState *
 		}
 		log.Printf("PHASE-B ingested manifest %s (%d sample libraries)", mp, n)
 	}
+	if pruned := aState.DeduplicateGroupLibraries(dlState); pruned > 0 {
+		log.Printf("PHASE-B deduplicated redundant same-URI library directories across %d sample groups", pruned)
+	}
 
 	// 2. Hydrate metadata for waiting/ready groups.
 	metaProvider := opts.Metadata
@@ -907,7 +910,7 @@ func collectManifestPaths(dlState *State, extra []string) []string {
 		sort.Strings(ids)
 		for _, id := range ids {
 			t := dlState.Tasks[id]
-			if t == nil || t.Status != taskDone {
+			if t == nil || t.Status != taskDone || t.ManualIgnored {
 				continue
 			}
 			if t.StandardizedDir != "" {
